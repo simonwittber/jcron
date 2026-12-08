@@ -3,6 +3,13 @@
 All notable changes to jcron are listed here.
 Each release on GitHub also has notes generated from its commits.
 
+## 0.5.0 (2026-12-08)
+
+### Added
+- Once a day, session start checks GitHub for a newer release and tells the user to run `jcron update`. `check_updates: false` in `config.yaml` turns it off.
+- `jcron update` stops the running jcron MCP servers and reinstalls the newest release from GitHub. On Windows the reinstall runs in the background and logs to `~/.jcron/update.log`.
+- New dependency: `psutil`.
+
 ## 0.4.0 (2026-12-08)
 
 ### Added

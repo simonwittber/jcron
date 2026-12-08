@@ -33,6 +33,10 @@ def ignore_teams() -> bool:
     return load().get("ignore_teams") is True
 
 
+def check_updates() -> bool:
+    return load().get("check_updates") is not False
+
+
 def github_handle(ask: bool = False) -> str | None:
     """The GitHub handle without the @. With `ask` (or when a person is at the command line), asks for it when missing."""
     handle = load().get("github_handle")

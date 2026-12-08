@@ -9,7 +9,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import announced, paths, stale, store
+from . import announced, paths, stale, store, updates
 from .display import due_report, finished_report, todo_report, warning_report
 from .model import Job
 from .timeparse import fmt, now
@@ -44,8 +44,8 @@ def _parse_event(stdin_text: str) -> dict:
 def run(stdin_text: str, at: datetime | None = None) -> str:
     """Return the text to add to the session, or an empty string when nothing new is due."""
     at = at or now()
-    jobs, todos, stale_found, finished, warnings = _gather(_parse_event(stdin_text), at)
-    return _text(jobs, todos, stale_found, finished, warnings, at)
+    jobs, todos, stale_found, finished, notices = _gather(_parse_event(stdin_text), at)
+    return _text(jobs, todos, stale_found, finished, notices, at)
 
 
 def respond(stdin_text: str, at: datetime | None = None) -> str:
@@ -53,8 +53,8 @@ def respond(stdin_text: str, at: datetime | None = None) -> str:
     Returns an empty string when nothing new is due."""
     at = at or now()
     event = _parse_event(stdin_text)
-    jobs, todos, stale_found, finished, warnings = _gather(event, at)
-    if not jobs and not todos and not stale_found and not finished and not warnings:
+    jobs, todos, stale_found, finished, notices = _gather(event, at)
+    if not jobs and not todos and not stale_found and not finished and not notices:
         return ""
     counts = []
     if jobs:
@@ -65,18 +65,18 @@ def respond(stdin_text: str, at: datetime | None = None) -> str:
         counts.append(f"weekly cleanup, {len(stale_found)} stale job(s) to review")
     if finished:
         counts.append(f"{len(finished)} finished shared job file(s) to delete")
-    if warnings:
-        counts.append(f"{len(warnings)} warning(s)")
+    if notices:
+        counts.append(f"{len(notices)} notice(s)")
     return json.dumps({
         "systemMessage": f"jcron: {', '.join(counts)}.",
         "hookSpecificOutput": {
             "hookEventName": event.get("hook_event_name") or "UserPromptSubmit",
-            "additionalContext": _text(jobs, todos, stale_found, finished, warnings, at),
+            "additionalContext": _text(jobs, todos, stale_found, finished, notices, at),
         },
     })
 
 
-def _text(jobs: list[Job], todos: list[Job], stale_found: list, finished: list[Job], warnings: list[str], at: datetime) -> str:
+def _text(jobs: list[Job], todos: list[Job], stale_found: list, finished: list[Job], notices: list[str], at: datetime) -> str:
     reports = [due_report(jobs, at)] if jobs else []
     if todos:
         reports.append(todo_report(todos, at))
@@ -84,15 +84,15 @@ def _text(jobs: list[Job], todos: list[Job], stale_found: list, finished: list[J
         reports.append(stale.report(stale_found))
     if finished:
         reports.append(finished_report(finished))
-    if warnings:
-        reports.append(warning_report(warnings))
+    if notices:
+        reports.append("\n".join(notices))
     return "\n\n".join(reports)
 
 
 def _gather(event: dict, at: datetime) -> tuple[list[Job], list[Job], list, list[Job], list[str]]:
     """The due jobs for this repo that have not been announced today and this session has not been told about yet.
     At session start only, also the TODOs to list, finished shared jobs to delete and, once a week, the stale jobs from every folder.
-    The last item holds warnings about shared jobs that may be hidden from the user."""
+    The last item holds notices: warnings about shared jobs that may be hidden, and a newer jcron release (once a day)."""
     here = store.Here(event.get("cwd") or os.getcwd())
     start = event.get("hook_event_name") == "SessionStart"
     due = store.due_jobs(at, here)
@@ -113,7 +113,17 @@ def _gather(event: dict, at: datetime) -> tuple[list[Job], list[Job], list, list
     # TODOs, warnings and the stale report are listed at session start only, so they do not nag on every prompt.
     if not start:
         return jobs, [], [], [], []
-    return jobs, todos, stale.weekly(at), finished, here.audience.warnings
+    return jobs, todos, stale.weekly(at), finished, _notices(here.audience.warnings, updates.announce(at))
+
+
+def _notices(warnings: list[str], new_release: str | None) -> list[str]:
+    notices = [warning_report([w]) for w in warnings]
+    if new_release:
+        notices.append(
+            f"jcron: version {new_release} is available (installed {updates.installed()}). "
+            "Tell the user, and suggest they run `jcron update` in a terminal. Do not run it yourself, because it stops this session's jcron tools."
+        )
+    return notices
 
 
 def install(settings_path: Path, command: str, confirm) -> str:

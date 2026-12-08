@@ -80,6 +80,15 @@ The hook announces each job at most once a day, for every kind of job, TODOs and
 A job that is still due the next day is announced again.
 `jcron due` and the MCP `due` tool always show the full list.
 
+## Updates
+
+Once a day, the first session start checks GitHub for a newer jcron release (one call to the public releases API, no login).
+If there is one, the LLM tells you and suggests `jcron update`. It never runs the update itself.
+
+`jcron update` shows the version change, stops every running jcron MCP server (in all Claude Code sessions), and reinstalls the release from GitHub with `uv tool install`.
+Restart Claude Code afterwards. On Windows the reinstall runs in the background after the command exits, and its output goes to `~/.jcron/update.log`.
+Set `check_updates: false` in `~/.jcron/config.yaml` to stop the daily check.
+
 ## Weekly cleanup
 
 Jobs that only show in their own repo can be forgotten, so once a week jcron lists the stale ones from every repo and folder.
@@ -192,6 +201,7 @@ jcron add check "Delete branch" --condition "PR 42 is merged" --every 30m --expi
 jcron add todo "Fix the flaky hook test" [--expires "in 2 weeks"] [--global] --notes "..."
 jcron add reminder "Promote the build" --at "in 2 weeks" --shared --for me@corp.com --notes "..."
 jcron setup
+jcron update [--yes]
 jcron list [--all] [--folder X]
 jcron todos [--folder X] [--all]
 jcron show <id>
@@ -223,7 +233,8 @@ Its instructions tell the LLM when to check for due jobs and how to work through
   done/<id>.yaml      finished, cancelled or expired jobs
   seen/<session>.txt  jobs the hook already reported to a session
   announced.yaml      the day each job was last announced by the hook
-  config.yaml         github_handle and ignore_teams
+  config.yaml         github_handle, ignore_teams and check_updates
+  update-check.yaml   the newest release seen, and when
   teams-cache.yaml    your GitHub teams, refreshed daily
   log.txt             one line per action
 ```

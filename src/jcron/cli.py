@@ -174,6 +174,16 @@ def cmd_install_hook(args) -> None:
         cmd_setup(args)
 
 
+def cmd_update(args) -> None:
+    from . import updater
+
+    def confirm(question: str) -> bool:
+        print(question)
+        return args.yes or input("Continue? [y/N] ").strip().lower() in ("y", "yes")
+
+    print(updater.run(confirm))
+
+
 def cmd_setup(args) -> None:
     current = config.github_handle()
     if current:
@@ -276,6 +286,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("setup", help="save your GitHub handle, used to match CODEOWNERS entries for shared jobs")
     p.set_defaults(func=cmd_setup)
+
+    p = sub.add_parser("update", help="stop the jcron MCP servers and reinstall the newest release from GitHub")
+    p.add_argument("--yes", action="store_true", help="do not ask before stopping the servers")
+    p.set_defaults(func=cmd_update)
 
     p = sub.add_parser("install-hook", help="add the due-jobs hook to Claude Code settings")
     p.add_argument("--settings", default="~/.claude/settings.json")

@@ -1,5 +1,13 @@
 import pytest
 
+from jcron import updates
+
+
+@pytest.fixture(autouse=True)
+def no_network(monkeypatch):
+    # Tests never ask GitHub for the newest release.
+    monkeypatch.setattr(updates, "fetch_latest", lambda: None)
+
 
 @pytest.fixture(autouse=True)
 def jcron_home(tmp_path, monkeypatch):
