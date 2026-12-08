@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import subprocess
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -23,6 +24,21 @@ def _git(root: Path, *args: str) -> str | None:
     except (OSError, subprocess.SubprocessError):
         return None
     return result.stdout if result.returncode == 0 else None
+
+
+def host_of(url: str) -> str | None:
+    """The host in a git remote URL: https://host/o/r, ssh://git@host:22/o/r or git@host:o/r. None when it has none."""
+    url = url.strip()
+    match = re.match(r"[a-z][a-z0-9+.-]*://(?:[^@/]*@)?([^/:]+)", url, re.IGNORECASE)
+    if match is None:
+        match = re.match(r"(?:[^@/\\]+@)?([^/:\\]{2,}):", url)
+    return match.group(1).lower() if match else None
+
+
+def repo_host(root: Path) -> str | None:
+    """The GitHub host of a checkout, from its origin remote."""
+    out = _git(root, "remote", "get-url", "origin")
+    return host_of(out) if out else None
 
 
 def parse_codeowners(text: str) -> list[tuple[pathspec.PathSpec, list[str]]]:
@@ -52,6 +68,8 @@ class Audience:
         self.warnings: list[str] = []
         self._email: str | None = None
         self._email_known = False
+        self._host: str | None = None
+        self._host_known = False
         self._handle: str | None = None
         self._handle_known = False
         self._teams_known: set[str] | None = None
@@ -123,50 +141,74 @@ class Audience:
                 return True
         return False
 
+    def host(self) -> str | None:
+        """The GitHub host from the origin remote. Handles and teams are looked up per host."""
+        if not self._host_known:
+            self._host = repo_host(self.root) if self.root else None
+            self._host_known = True
+            if self._host is None:
+                self._warn("this repo has no origin remote with a host, so GitHub handles and teams cannot be matched")
+        return self._host
+
     def _github_handle(self) -> str | None:
         if not self._handle_known:
-            self._handle = config.github_handle()
+            host = self.host()
+            self._handle = config.github_handle(host) if host else None
             self._handle_known = True
-            if self._handle is None:
-                self._warn("your GitHub handle is not set, so CODEOWNERS entries for you cannot be matched; run `jcron setup`")
+            if self._handle is None and host:
+                self._warn(f"your GitHub handle on {host} is not set, so CODEOWNERS entries for you cannot be matched; run `jcron setup`")
         return self._handle
 
     # Teams
 
     def _teams(self) -> set[str]:
         if self._teams_known is None:
-            self._teams_known = set() if config.ignore_teams() else self._load_teams()
+            host = None if config.ignore_teams() else self.host()
+            self._teams_known = self._load_teams(host) if host else set()
         return self._teams_known
 
-    def _load_teams(self) -> set[str]:
+    def _load_teams(self, host: str) -> set[str]:
         cache = paths.home() / "teams-cache.yaml"
-        saved = _read_cache(cache)
+        saved = _read_cache(cache, host)
         if saved is not None and now() - saved[0] < TEAMS_CACHE_FOR:
             return saved[1]
-        found = _gh_teams()
+        found = _gh_teams(host)
         if found is not None:
-            paths.ensure()
-            cache.write_text(yaml.safe_dump({"fetched": fmt(now()), "teams": sorted(found)}), encoding="utf-8")
+            _write_cache(cache, host, found)
             return found
         if saved is not None:
             return saved[1]
-        self._warn("could not read your GitHub teams (is `gh` installed and logged in?), so jobs owned by teams are hidden")
+        self._warn(
+            f"could not read your teams on {host} (is `gh` installed? try `gh auth login --hostname {host}`, which needs read:org), "
+            "so jobs owned by teams are hidden"
+        )
         return set()
 
 
-def _read_cache(path: Path) -> tuple[datetime, set[str]] | None:
+def _read_cache(path: Path, host: str) -> tuple[datetime, set[str]] | None:
     try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8"))
-        return to_local(datetime.fromisoformat(str(data["fetched"]))), {str(t).lower() for t in data["teams"]}
+        entry = yaml.safe_load(path.read_text(encoding="utf-8"))[host]
+        return to_local(datetime.fromisoformat(str(entry["fetched"]))), {str(t).lower() for t in entry["teams"]}
     except (OSError, yaml.YAMLError, KeyError, TypeError, ValueError):
         return None
 
 
-def _gh_teams() -> set[str] | None:
-    """The teams of the logged-in GitHub user as org/team, or None when `gh` cannot say."""
+def _write_cache(path: Path, host: str, teams: set[str]) -> None:
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError):
+        data = None
+    data = data if isinstance(data, dict) else {}
+    data[host] = {"fetched": fmt(now()), "teams": sorted(teams)}
+    paths.ensure()
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+
+def _gh_teams(host: str) -> set[str] | None:
+    """The teams of the logged-in GitHub user on a host as org/team, or None when `gh` cannot say."""
     try:
         result = subprocess.run(
-            ["gh", "api", "user/teams", "--paginate", "--jq", '.[] | .organization.login + "/" + .slug'],
+            ["gh", "api", "--hostname", host, "user/teams", "--paginate", "--jq", '.[] | .organization.login + "/" + .slug'],
             capture_output=True, text=True, timeout=30,
         )
     except (OSError, subprocess.SubprocessError):

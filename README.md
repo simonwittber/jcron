@@ -68,8 +68,11 @@ jcron add todo "Retune the broadphase" --shared --paths "Runtime/Physics/**"
 - A person sees the job when either field matches them. A job with no audience (from 0.3.0) shows to everyone.
 - `--for` is matched against `git config user.email`.
 - `--paths` is matched against the repo's CODEOWNERS file (`.github/`, the root or `docs/`). The job is for the owners of the files the patterns match. The last matching CODEOWNERS rule wins.
-- CODEOWNERS entries can be a GitHub handle, an email or a team (`@org/team`). Your handle comes from `jcron setup`, which `install-hook` also runs. A command line session asks for it when it is missing.
-- Teams are read through `gh api user/teams` and cached for a day in `~/.jcron/teams-cache.yaml`. If `gh` fails and there is no cache, team-only jobs stay hidden and a warning is shown.
+- CODEOWNERS entries can be a GitHub handle, an email or a team (`@org/team`). Handles and teams are looked up per GitHub host, taken from the repo's `origin` remote, so GitHub Enterprise hosts work.
+Your handle comes from `jcron setup`, which `install-hook` also runs. It offers the current repo's host, or asks for one (default `github.com`). `jcron setup --host <host>` sets one directly.
+A command line session asks for a missing handle.
+- Teams are read with `gh api --hostname <host> user/teams` and cached for a day per host in `~/.jcron/teams-cache.yaml`. `gh` must be logged in to that host with `read:org` (`gh auth login --hostname <host>`).
+- If `gh` fails and there is no cache, team-only jobs stay hidden and a warning names the host. A repo with no `origin` remote cannot match handles or teams.
 - Set `ignore_teams: true` in `~/.jcron/config.yaml` to skip team lookups.
 - Jobs for other people are hidden from `due`, `list`, `show`, `todos` and the hook.
 - `add` fails if you are not in the audience, since you would never see the job.
@@ -200,7 +203,7 @@ jcron add repeat "Standup notes" --cron "0 9 * * 1-5"
 jcron add check "Delete branch" --condition "PR 42 is merged" --every 30m --expires "in 2 weeks" --notes "..."
 jcron add todo "Fix the flaky hook test" [--expires "in 2 weeks"] [--global] --notes "..."
 jcron add reminder "Promote the build" --at "in 2 weeks" --shared --for me@corp.com --notes "..."
-jcron setup
+jcron setup [--host github.example.com]
 jcron update [--yes]
 jcron list [--all] [--folder X]
 jcron todos [--folder X] [--all]
@@ -233,9 +236,9 @@ Its instructions tell the LLM when to check for due jobs and how to work through
   done/<id>.yaml      finished, cancelled or expired jobs
   seen/<session>.txt  jobs the hook already reported to a session
   announced.yaml      the day each job was last announced by the hook
-  config.yaml         github_handle, ignore_teams and check_updates
+  config.yaml         github_handles (by host), ignore_teams and check_updates
   update-check.yaml   the newest release seen, and when
-  teams-cache.yaml    your GitHub teams, refreshed daily
+  teams-cache.yaml    your GitHub teams per host, refreshed daily
   log.txt             one line per action
 ```
 

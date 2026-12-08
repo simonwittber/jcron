@@ -22,6 +22,7 @@ CODEOWNERS = """\
 @pytest.fixture
 def owned(repo):  # noqa: F811
     main = repo / "proj"
+    git(main, "remote", "add", "origin", "https://github.example.com/org/proj.git")
     (main / ".github").mkdir()
     (main / ".github" / "CODEOWNERS").write_text(CODEOWNERS, encoding="utf-8")
     (main / "Runtime" / "Physics").mkdir(parents=True)
@@ -74,8 +75,8 @@ def test_named_users_are_matched_by_git_email_and_others_are_hidden(repo):  # no
 
 
 def test_codeowners_paths_match_handle_email_and_teams(owned, monkeypatch):
-    monkeypatch.setattr(audience, "_gh_teams", lambda: {"org/physics"})
-    config.save(github_handle="nobody")
+    monkeypatch.setattr(audience, "_gh_teams", lambda host: {"org/physics"})
+    config.save(github_handles={"github.example.com": "nobody"})
     write_job(owned, "physics", paths=["Runtime/**"])
     write_job(owned, "docs", paths=["docs/**"])
     write_job(owned, "unowned", paths=["elsewhere/**"])
@@ -88,33 +89,39 @@ def test_codeowners_paths_match_handle_email_and_teams(owned, monkeypatch):
 
 def test_codeowners_handle_match_and_ignore_teams(owned, monkeypatch):
     calls = []
-    monkeypatch.setattr(audience, "_gh_teams", lambda: calls.append(1) or {"org/physics"})
+    monkeypatch.setattr(audience, "_gh_teams", lambda host: calls.append(host) or {"org/physics"})
     write_job(owned, "physics", paths=["Runtime/**"])
-    config.save(github_handle="@Alice", ignore_teams=True)
+    config.save(github_handles={"github.example.com": "@Alice"}, ignore_teams=True)
     assert due_ids(owned) == ["physics"] and calls == []
-    config.save(github_handle="zed", ignore_teams=True)
+    config.save(github_handles={"github.example.com": "zed"}, ignore_teams=False)
+    assert due_ids(owned) == ["physics"] and calls == ["github.example.com"]
+    config.save(github_handles={"github.example.com": "zed"}, ignore_teams=True)
+    store.paths.home().joinpath("teams-cache.yaml").unlink()
+    calls.clear()
     assert due_ids(owned) == [] and calls == []
 
 
 def test_missing_handle_and_failing_gh_warn_and_hide(owned, monkeypatch):
-    monkeypatch.setattr(audience, "_gh_teams", lambda: None)
+    monkeypatch.setattr(audience, "_gh_teams", lambda host: None)
     write_job(owned, "physics", paths=["Runtime/**"])
     here = store.Here(str(owned / "proj"))
     assert store.due_jobs(T0, here) == []
     text = display.warning_report(here.audience.warnings)
-    assert "GitHub handle is not set" in text and "could not read your GitHub teams" in text
+    assert "handle on github.example.com is not set" in text
+    assert "could not read your teams on github.example.com" in text and "gh auth login --hostname github.example.com" in text
 
 
 def test_teams_are_cached_for_a_day(owned, monkeypatch):
     calls = []
-    monkeypatch.setattr(audience, "_gh_teams", lambda: calls.append(1) or {"org/physics"})
+    monkeypatch.setattr(audience, "_gh_teams", lambda host: calls.append(host) or {"org/physics"})
     write_job(owned, "physics", paths=["Runtime/**"])
     assert due_ids(owned) == ["physics"] and due_ids(owned) == ["physics"]
-    assert len(calls) == 1
-    monkeypatch.setattr(audience, "_gh_teams", lambda: None)
+    assert calls == ["github.example.com"]
+    monkeypatch.setattr(audience, "_gh_teams", lambda host: None)
     cache = store.paths.home() / "teams-cache.yaml"
     data = yaml.safe_load(cache.read_text(encoding="utf-8"))
-    data["fetched"] = "2000-01-01T00:00:00+00:00"
+    assert list(data) == ["github.example.com"]
+    data["github.example.com"]["fetched"] = "2000-01-01T00:00:00+00:00"
     cache.write_text(yaml.safe_dump(data), encoding="utf-8")
     # Stale cache is still used when gh fails.
     assert due_ids(owned) == ["physics"]
@@ -138,3 +145,40 @@ def test_codeowners_rule_order_last_match_wins():
     assert audience.owners_of(rules, "README.md") == ["@a"]
     assert audience.owners_of(rules, "src/x.cs") == ["@b"]
     assert audience.owners_of(rules, "src/gen/y.cs") == []
+
+
+def test_host_is_read_from_every_remote_url_form():
+    assert audience.host_of("https://github.com/o/r.git") == "github.com"
+    assert audience.host_of("https://user:pw@Git.Corp.com:8443/o/r") == "git.corp.com"
+    assert audience.host_of("git@git.corp.com:o/r.git") == "git.corp.com"
+    assert audience.host_of("ssh://git@git.corp.com:2222/o/r.git") == "git.corp.com"
+    assert audience.host_of("C:/work/local-repo") is None
+    assert audience.host_of("/srv/git/repo.git") is None
+
+
+def test_gh_is_asked_on_the_repos_host(monkeypatch):
+    seen = []
+
+    class Done:
+        returncode = 0
+        stdout = "Org/Physics\n"
+
+    monkeypatch.setattr(audience.subprocess, "run", lambda cmd, **kw: seen.append(cmd) or Done())
+    assert audience._gh_teams("git.corp.com") == {"org/physics"}
+    assert seen[0][:4] == ["gh", "api", "--hostname", "git.corp.com"]
+
+
+def test_handles_are_per_host_and_the_old_key_means_github_com():
+    config.save(github_handle="@old", github_handles={"git.corp.com": "new"})
+    assert config.saved_handle("github.com") == "old"
+    assert config.saved_handle("GIT.corp.com") == "new"
+    assert config.saved_handle("other.com") is None
+    assert config.github_handle("other.com") is None
+
+
+def test_a_repo_without_origin_warns_that_handles_and_teams_cannot_be_matched(owned):
+    git(owned / "proj", "remote", "remove", "origin")
+    write_job(owned, "physics", paths=["Runtime/**"])
+    here = store.Here(str(owned / "proj"))
+    assert store.due_jobs(T0, here) == []
+    assert "no origin remote" in display.warning_report(here.audience.warnings)

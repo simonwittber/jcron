@@ -37,7 +37,7 @@ Why two steps: the other dev sees the job is done after pulling, and the history
 - A shared job has `for` (emails) and/or `paths` (patterns matched against CODEOWNERS). Either matching a person is enough.
 - New shared jobs must have one, and the creator must be in it. Older jobs with none show to everyone.
 - Jobs for other people are hidden everywhere (`due`, `list`, `show`, `todos`, the hook).
-- Teams come from `gh api user/teams`, cached for a day. `ignore_teams` in `~/.jcron/config.yaml` turns them off.
+- Teams come from `gh api --hostname <host> user/teams`, cached for a day per host. The host is read from the repo's origin remote, and handles are saved per host. `ignore_teams` in `~/.jcron/config.yaml` turns teams off.
 - The hook announces each job at most once a day.
 
 ## Left out for now

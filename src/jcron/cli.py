@@ -7,7 +7,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import config, display, store
+from . import audience, config, display, store
 from .model import KINDS
 from .store import JcronError
 from .timeparse import now, parse_when
@@ -170,7 +170,8 @@ def cmd_install_hook(args) -> None:
         return args.yes or input("Write this change? [y/N] ").strip().lower() in ("y", "yes")
 
     print(hook.install(Path(args.settings).expanduser(), args.command, confirm))
-    if config.github_handle() is None:
+    host = _repo_host()
+    if (host is not None and config.saved_handle(host) is None) or (host is None and not config.handles()):
         cmd_setup(args)
 
 
@@ -184,12 +185,29 @@ def cmd_update(args) -> None:
     print(updater.run(confirm))
 
 
+def _repo_host() -> str | None:
+    """The GitHub host of the repo the command runs in, if it has one."""
+    shared = store.shared_dir(os.getcwd())
+    return audience.repo_host(shared.parent) if shared else None
+
+
+def _choose_host(args) -> str:
+    """The host to save a handle for: --host, else this repo's host if the user agrees, else a typed host."""
+    if getattr(args, "host", None):
+        return args.host.lower()
+    repo = _repo_host()
+    if repo and input(f"Use {repo}, the host of this repo? [Y/n] ").strip().lower() in ("", "y", "yes"):
+        return repo
+    return input(f"GitHub host [{config.DEFAULT_HOST}]: ").strip().lower() or config.DEFAULT_HOST
+
+
 def cmd_setup(args) -> None:
-    current = config.github_handle()
+    host = _choose_host(args)
+    current = config.saved_handle(host)
     if current:
-        print(f"GitHub handle: {current}. Edit {config._file()} to change it.")
+        print(f"GitHub handle on {host}: {current}. Edit {config._file()} to change it.")
         return
-    if config.ask_handle() is None:
+    if config.ask_handle(host) is None:
         print("No handle saved. Run `jcron setup` again to set it.")
 
 
@@ -284,7 +302,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("mcp", help="run the MCP server over stdio")
     p.set_defaults(func=cmd_mcp)
 
-    p = sub.add_parser("setup", help="save your GitHub handle, used to match CODEOWNERS entries for shared jobs")
+    p = sub.add_parser("setup", help="save your GitHub handle for a host, used to match CODEOWNERS entries for shared jobs")
+    p.add_argument("--host", help="GitHub host, for example github.com (default: ask, offering this repo's host)")
     p.set_defaults(func=cmd_setup)
 
     p = sub.add_parser("update", help="stop the jcron MCP servers and reinstall the newest release from GitHub")

@@ -3,6 +3,14 @@
 All notable changes to jcron are listed here.
 Each release on GitHub also has notes generated from its commits.
 
+## 0.5.1 (2026-12-08)
+
+### Changed
+- GitHub handles and teams are looked up per host, taken from the repo's `origin` remote, so GitHub Enterprise hosts work. `gh` is called with `--hostname`.
+- `jcron setup` offers the current repo's host or asks for one (default `github.com`), and takes `--host`. Handles are saved by host in `config.yaml` (`github_handles`). The 0.5.0 `github_handle` still counts as the github.com handle.
+- The teams cache is kept per host. An old cache file is refetched.
+- Warnings name the host, and a repo with no `origin` remote warns that handles and teams cannot be matched.
+
 ## 0.5.0 (2026-12-08)
 
 ### Added
