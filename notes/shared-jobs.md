@@ -32,6 +32,14 @@ Why two steps: the other dev sees the job is done after pulling, and the history
 - At session start, done files in `.jcron/` are listed as "ready to delete".
 - The user deletes the file and commits.
 
+## Audience (0.4.0)
+
+- A shared job has `for` (emails) and/or `paths` (patterns matched against CODEOWNERS). Either matching a person is enough.
+- New shared jobs must have one, and the creator must be in it. Older jobs with none show to everyone.
+- Jobs for other people are hidden everywhere (`due`, `list`, `show`, `todos`, the hook).
+- Teams come from `gh api user/teams`, cached for a day. `ignore_teams` in `~/.jcron/config.yaml` turns them off.
+- The hook announces each job at most once a day.
+
 ## Left out for now
 
 - No git check for whether the done state is committed.
@@ -43,6 +51,5 @@ Why two steps: the other dev sees the job is done after pulling, and the history
 - Claim state stays local to one machine. Fine for 1 or 2 devs, but confirm this in real use.
 - If a `.jcron/` file reaches main by accident, it stays there until deleted.
   Harmless, but untidy.
-- Folder name and file format: reuse the existing job YAML as is, or add a field (for example an owner)?
 - How a repo job is told apart from a personal job in `due`, `list` and `show`.
 - How the existing repo ownership rule (a job belongs to a git repo) applies to a job stored inside that repo.

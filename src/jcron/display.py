@@ -83,6 +83,11 @@ def finished_report(jobs: list[Job]) -> str:
     return "\n".join(lines)
 
 
+def warning_report(warnings: list[str]) -> str:
+    """Things jcron could not find out, which may hide shared jobs from the user."""
+    return "\n".join(f"jcron warning: {w}." for w in warnings)
+
+
 TODO_LIST_LIMIT = 3
 
 

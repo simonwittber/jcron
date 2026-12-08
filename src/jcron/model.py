@@ -15,6 +15,9 @@ from .timeparse import to_local
 KINDS = ("reminder", "repeat", "check", "todo")
 TIME_FIELDS = ("created", "due", "expires", "condition_met", "claimed_at", "last_done", "finished")
 TEXT_FIELDS = ("id", "kind", "title", "status", "folder", "branch", "repo", "repeat","condition", "check_every", "claimed_by")
+LIST_FIELDS = ("for_users", "owner_paths")
+# Field names that differ from their YAML keys ("for" is a Python keyword).
+YAML_KEYS = {"for_users": "for", "owner_paths": "paths"}
 
 
 @dataclass
@@ -35,6 +38,9 @@ class Job:
     expires: datetime | None = None
     condition_met: datetime | None = None
     claimed_by: str | None = None
+    # Shared jobs only: who sees the job. Emails, and path patterns matched against CODEOWNERS.
+    for_users: list[str] | None = None
+    owner_paths: list[str] | None = None
     claimed_at: datetime | None = None
     last_done: datetime | None = None
     finished: datetime | None = None
@@ -51,7 +57,7 @@ class Job:
                 continue
             value = getattr(self, f.name)
             if value is not None:
-                data[f.name] = value
+                data[YAML_KEYS.get(f.name, f.name)] = value
         data.update(self.extra)
         data["notes"] = self.notes
         return data
@@ -65,6 +71,7 @@ class Job:
         if not isinstance(data, dict):
             raise ValueError("job file is not a YAML mapping")
         known = {f.name for f in fields(cls)} - {"extra", "path"}
+        data = {_FIELD_NAMES.get(k, k): v for k, v in data.items()}
         values = {k: v for k, v in data.items() if k in known}
         extra = {k: v for k, v in data.items() if k not in known}
         for name in ("id", "kind", "title"):
@@ -77,8 +84,15 @@ class Job:
         for name in TEXT_FIELDS:
             if values.get(name) is not None:
                 values[name] = str(values[name])
+        for name in LIST_FIELDS:
+            if values.get(name) is not None:
+                items = values[name] if isinstance(values[name], list) else [values[name]]
+                values[name] = [str(i) for i in items]
         values["notes"] = str(values.get("notes") or "")
         return cls(**values, extra=extra, path=path)
+
+
+_FIELD_NAMES = {key: name for name, key in YAML_KEYS.items()}
 
 
 def make_id(title: str) -> str:

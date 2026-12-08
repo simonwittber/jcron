@@ -21,6 +21,7 @@ def repo(tmp_path, monkeypatch):
     main = tmp_path / "proj"
     (main / "src").mkdir(parents=True)
     git(main, "init", "-b", "main")
+    git(main, "config", "user.email", "me@x.com")
     git(main, "commit", "--allow-empty", "-m", "start")
     git(main, "worktree", "add", "-b", "feature", str(tmp_path / "proj-wt"))
     (tmp_path / "plain").mkdir()
@@ -30,6 +31,7 @@ def repo(tmp_path, monkeypatch):
 
 def add_shared(repo, title="Promote the build", **kw):
     kw.setdefault("at", T0)
+    kw.setdefault("for_users", ["me@x.com"])
     return store.add("reminder", title, base=T0, folder=str(repo / "proj"), branch="main", shared=True, **kw)
 
 
@@ -107,7 +109,7 @@ def test_finished_shared_job_is_hidden_from_list_and_find_until_asked(repo):
 
 
 def test_repeat_job_stays_in_the_repo_after_done(repo):
-    job = store.add("repeat", "Weekly check", cron="0 9 * * 1", base=T0, folder=str(repo / "proj"), shared=True)
+    job = store.add("repeat", "Weekly check", cron="0 9 * * 1", base=T0, folder=str(repo / "proj"), shared=True, for_users=["me@x.com"])
     done = store.done(job.id, at=job.due)
     assert done.path == job.path and done.status == "waiting"
     assert done.due > job.due
@@ -124,7 +126,7 @@ def test_cancel_and_snooze_work_in_place(repo):
 
 
 def test_shared_todos_are_listed_for_the_checkout(repo):
-    job = store.add("todo", "Tidy up", base=T0, folder=str(repo / "proj"), shared=True)
+    job = store.add("todo", "Tidy up", base=T0, folder=str(repo / "proj"), shared=True, for_users=["me@x.com"])
     assert ids(store.todos(str(repo / "proj"), T0)) == [job.id]
     assert store.todos(str(repo / "plain"), T0) == []
 

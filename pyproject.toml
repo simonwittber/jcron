@@ -1,6 +1,6 @@
 [project]
 name = "jcron"
-version = "0.3.0"
+version = "0.4.0"
 description = "Reminders, repeating tasks and condition checks that LLM sessions pick up later."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -16,6 +16,7 @@ classifiers = [
 ]
 dependencies = [
     "pyyaml>=6",
+    "pathspec>=1.0",
     "croniter>=2",
     "dateparser>=1.2",
     "mcp>=2.3",

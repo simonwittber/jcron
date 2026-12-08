@@ -3,6 +3,14 @@
 All notable changes to jcron are listed here.
 Each release on GitHub also has notes generated from its commits.
 
+## 0.4.0 (2026-12-08)
+
+### Added
+- Shared jobs have an audience: `--for` (emails) and `--paths` (matched against CODEOWNERS, with team support through `gh`). New shared jobs must have one, and the creator must be in it. Jobs for other people are hidden.
+- `jcron setup` saves your GitHub handle. `~/.jcron/config.yaml` also has `ignore_teams`.
+- The hook announces each job at most once a day.
+- New dependency: `pathspec`.
+
 ## 0.3.0 (2026-11-23)
 
 ### Added

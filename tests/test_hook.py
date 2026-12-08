@@ -21,7 +21,9 @@ def test_due_job_is_reported_once_per_session(tmp_path):
     first = hook.run(event(cwd=str(tmp_path)), T0)
     assert job.id in first and "branch: main" in first
     assert hook.run(event(cwd=str(tmp_path)), T0 + timedelta(minutes=1)) == ""
-    assert job.id in hook.run(event(session="other", cwd=str(tmp_path)), T0)
+    # A job is announced once a day, so another session hears about it the next day.
+    assert hook.run(event(session="other", cwd=str(tmp_path)), T0) == ""
+    assert job.id in hook.run(event(session="other", cwd=str(tmp_path)), T0 + timedelta(days=1))
 
 
 def test_due_job_for_another_folder_is_not_reported(tmp_path):
@@ -31,24 +33,26 @@ def test_due_job_for_another_folder_is_not_reported(tmp_path):
     assert hook.run(event("SessionStart", cwd=str(tmp_path / "other")), T0) == ""
 
 
-def test_session_start_repeats_everything():
+def test_session_start_repeats_a_job_the_next_day():
     job = store.add("reminder", "look at CI", at=T0, base=T0)
     hook.run(event(), T0)
-    assert job.id in hook.run(event("SessionStart"), T0)
+    assert hook.run(event("SessionStart"), T0) == ""
+    assert job.id in hook.run(event("SessionStart"), T0 + timedelta(days=1))
 
 
 def test_next_check_is_reported_again():
     job = store.add("check", "wait for PR", condition="PR merged", every="30m", base=T0)
     assert "test the condition: PR merged" in hook.run(event(), job.due)
     store.check(job.id, False, at=job.due)
-    later = job.due + timedelta(minutes=30)
-    assert job.id in hook.run(event(), later)
+    assert hook.run(event(), job.due + timedelta(minutes=30)) == ""
+    assert job.id in hook.run(event(), job.due + timedelta(days=1))
 
 
-def test_no_stdin_reports_every_time():
+def test_no_stdin_reports_once_a_day():
     store.add("reminder", "x", at=T0, base=T0)
     assert hook.run("", T0)
-    assert hook.run("", T0)
+    assert hook.run("", T0) == ""
+    assert hook.run("", T0 + timedelta(days=1))
 
 
 def test_respond_gives_model_the_report_and_user_a_summary():

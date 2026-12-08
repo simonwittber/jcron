@@ -7,7 +7,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import display, store
+from . import config, display, store
 from .model import KINDS
 from .store import JcronError
 from .timeparse import now, parse_when
@@ -44,6 +44,8 @@ def cmd_add(args) -> None:
         branch=branch,
         global_todo=args.global_todo,
         shared=args.shared,
+        for_users=args.for_users,
+        owner_paths=args.owner_paths,
     )
     print(f"Added {display.line(job, now())}")
     if args.shared:
@@ -83,8 +85,14 @@ def cmd_due(args) -> None:
         print(f"\n{todo_text}")
     if here is not None:
         finished_text = display.finished_report(store.finished_shared(here))
+        _print_warnings(here)
         if finished_text:
             print(f"\n{finished_text}")
+
+
+def _print_warnings(here) -> None:
+    for warning in here.audience.warnings:
+        print(f"warning: {warning}", file=sys.stderr)
 
 
 def cmd_todos(args) -> None:
@@ -162,6 +170,17 @@ def cmd_install_hook(args) -> None:
         return args.yes or input("Write this change? [y/N] ").strip().lower() in ("y", "yes")
 
     print(hook.install(Path(args.settings).expanduser(), args.command, confirm))
+    if config.github_handle() is None:
+        cmd_setup(args)
+
+
+def cmd_setup(args) -> None:
+    current = config.github_handle()
+    if current:
+        print(f"GitHub handle: {current}. Edit {config._file()} to change it.")
+        return
+    if config.ask_handle() is None:
+        print("No handle saved. Run `jcron setup` again to set it.")
 
 
 def _add_notes_options(parser: argparse.ArgumentParser) -> None:
@@ -186,6 +205,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--branch", help="git branch (default: current branch, if any)")
     p.add_argument("--global", dest="global_todo", action="store_true", help="TODOs: show in every folder")
     p.add_argument("--shared", action="store_true", help="save in the repo's .jcron/ folder, to be committed with the branch")
+    p.add_argument("--for", dest="for_users", nargs="+", metavar="EMAIL", help="shared jobs: emails of the people the job is for")
+    p.add_argument("--paths", dest="owner_paths", nargs="+", metavar="PATTERN", help="shared jobs: path patterns; the job is for their CODEOWNERS owners")
     _add_notes_options(p)
     p.set_defaults(func=cmd_add)
 
@@ -253,6 +274,9 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("mcp", help="run the MCP server over stdio")
     p.set_defaults(func=cmd_mcp)
 
+    p = sub.add_parser("setup", help="save your GitHub handle, used to match CODEOWNERS entries for shared jobs")
+    p.set_defaults(func=cmd_setup)
+
     p = sub.add_parser("install-hook", help="add the due-jobs hook to Claude Code settings")
     p.add_argument("--settings", default="~/.claude/settings.json")
     p.add_argument("--command", default="jcron due --hook", help="command the hook runs")
@@ -269,6 +293,7 @@ def main(argv: list[str] | None = None) -> int:
         except (AttributeError, ValueError):
             pass
     args = build_parser().parse_args(argv)
+    config.interactive = sys.stdin is not None and sys.stdin.isatty() and not getattr(args, "hook", False)
     try:
         args.func(args)
     except (JcronError, ValueError, OSError) as e:

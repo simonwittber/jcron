@@ -9,8 +9,8 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import paths, stale, store
-from .display import due_report, finished_report, todo_report
+from . import announced, paths, stale, store
+from .display import due_report, finished_report, todo_report, warning_report
 from .model import Job
 from .timeparse import fmt, now
 
@@ -44,8 +44,8 @@ def _parse_event(stdin_text: str) -> dict:
 def run(stdin_text: str, at: datetime | None = None) -> str:
     """Return the text to add to the session, or an empty string when nothing new is due."""
     at = at or now()
-    jobs, todos, stale_found, finished = _gather(_parse_event(stdin_text), at)
-    return _text(jobs, todos, stale_found, finished, at)
+    jobs, todos, stale_found, finished, warnings = _gather(_parse_event(stdin_text), at)
+    return _text(jobs, todos, stale_found, finished, warnings, at)
 
 
 def respond(stdin_text: str, at: datetime | None = None) -> str:
@@ -53,8 +53,8 @@ def respond(stdin_text: str, at: datetime | None = None) -> str:
     Returns an empty string when nothing new is due."""
     at = at or now()
     event = _parse_event(stdin_text)
-    jobs, todos, stale_found, finished = _gather(event, at)
-    if not jobs and not todos and not stale_found and not finished:
+    jobs, todos, stale_found, finished, warnings = _gather(event, at)
+    if not jobs and not todos and not stale_found and not finished and not warnings:
         return ""
     counts = []
     if jobs:
@@ -65,16 +65,18 @@ def respond(stdin_text: str, at: datetime | None = None) -> str:
         counts.append(f"weekly cleanup, {len(stale_found)} stale job(s) to review")
     if finished:
         counts.append(f"{len(finished)} finished shared job file(s) to delete")
+    if warnings:
+        counts.append(f"{len(warnings)} warning(s)")
     return json.dumps({
         "systemMessage": f"jcron: {', '.join(counts)}.",
         "hookSpecificOutput": {
             "hookEventName": event.get("hook_event_name") or "UserPromptSubmit",
-            "additionalContext": _text(jobs, todos, stale_found, finished, at),
+            "additionalContext": _text(jobs, todos, stale_found, finished, warnings, at),
         },
     })
 
 
-def _text(jobs: list[Job], todos: list[Job], stale_found: list, finished: list[Job], at: datetime) -> str:
+def _text(jobs: list[Job], todos: list[Job], stale_found: list, finished: list[Job], warnings: list[str], at: datetime) -> str:
     reports = [due_report(jobs, at)] if jobs else []
     if todos:
         reports.append(todo_report(todos, at))
@@ -82,14 +84,20 @@ def _text(jobs: list[Job], todos: list[Job], stale_found: list, finished: list[J
         reports.append(stale.report(stale_found))
     if finished:
         reports.append(finished_report(finished))
+    if warnings:
+        reports.append(warning_report(warnings))
     return "\n\n".join(reports)
 
 
-def _gather(event: dict, at: datetime) -> tuple[list[Job], list[Job], list, list[Job]]:
-    """The due jobs for this repo that this session has not been told about yet.
-    At session start only, also the TODOs to list, finished shared jobs to delete and, once a week, the stale jobs from every folder."""
+def _gather(event: dict, at: datetime) -> tuple[list[Job], list[Job], list, list[Job], list[str]]:
+    """The due jobs for this repo that have not been announced today and this session has not been told about yet.
+    At session start only, also the TODOs to list, finished shared jobs to delete and, once a week, the stale jobs from every folder.
+    The last item holds warnings about shared jobs that may be hidden from the user."""
     here = store.Here(event.get("cwd") or os.getcwd())
-    jobs = store.due_jobs(at, here)
+    start = event.get("hook_event_name") == "SessionStart"
+    due = store.due_jobs(at, here)
+    todos, finished = (store.todos(here, at), store.finished_shared(here)) if start else ([], [])
+    jobs, todos, finished = announced.fresh(due, todos, finished, at=at)
     session = event.get("session_id")
     if session:
         seen_path = paths.seen_dir() / f"{re.sub(r'[^A-Za-z0-9_.-]', '_', str(session))}.txt"
@@ -102,10 +110,10 @@ def _gather(event: dict, at: datetime) -> tuple[list[Job], list[Job], list, list
             with seen_path.open("a", encoding="utf-8") as f:
                 f.write("".join(k + "\n" for k in new_keys))
         _prune_seen()
-    # TODOs and the stale report are listed at session start only, so they do not nag on every prompt.
-    if event.get("hook_event_name") != "SessionStart":
-        return jobs, [], [], []
-    return jobs, store.todos(here, at), stale.weekly(at), store.finished_shared(here)
+    # TODOs, warnings and the stale report are listed at session start only, so they do not nag on every prompt.
+    if not start:
+        return jobs, [], [], [], []
+    return jobs, todos, stale.weekly(at), finished, here.audience.warnings
 
 
 def install(settings_path: Path, command: str, confirm) -> str:

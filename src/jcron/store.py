@@ -13,6 +13,7 @@ from pathlib import Path
 import yaml
 
 from . import paths, schedule
+from .audience import Audience
 from .model import KINDS, Job, make_id
 from .timeparse import fmt, now, parse_duration
 
@@ -128,23 +129,28 @@ def shared_dir(folder: str | Path) -> Path | None:
     return Path(out) / paths.SHARED_DIRNAME if result.returncode == 0 and out else None
 
 
-def _load_shared(folder: Path | None, errors: list[str] | None = None) -> list[Job]:
-    return _load_dir(folder, errors) if folder is not None and folder.is_dir() else []
+def _load_shared(here: Here, errors: list[str] | None = None) -> list[Job]:
+    """The shared jobs of this checkout that are for the current user."""
+    if here.shared is None or not here.shared.is_dir():
+        return []
+    return [j for j in _load_dir(here.shared, errors) if here.visible(j)]
 
 
-def _is_finished_shared(path: Path) -> bool:
+def _hidden_shared(path: Path, here: Here, include_done: bool) -> bool:
+    """Whether a shared job file is not for the user, or is finished and not asked for."""
     if path.parent.name != paths.SHARED_DIRNAME:
         return False
     try:
-        return _read(path).status in FINISHED
+        job = _read(path)
     except Exception:  # An unreadable file is reported when it is read for real.
         return False
+    return (job.status in FINISHED and not include_done) or not here.visible(job)
 
 
 def finished_shared(here: str | Here) -> list[Job]:
     """Shared jobs in this checkout that are finished, so their files can be deleted."""
     here = Here.of(here)
-    return [j for j in _load_shared(here.shared) if j.status in FINISHED]
+    return [j for j in _load_shared(here) if j.status in FINISHED]
 
 
 def is_abandoned(job: Job, at: datetime) -> bool:
@@ -167,15 +173,15 @@ def find(job_id: str, include_done: bool = False) -> Job:
         raise JcronError(f"not a job id: {job_id!r}")
     paths.ensure()
     folders = [paths.jobs_dir(), paths.claimed_dir()] + ([paths.done_dir()] if include_done else [])
-    # Shared jobs of the repo the session is in are found too; finished ones only when asked for.
-    shared = shared_dir(os.getcwd())
-    if shared is not None and shared.is_dir():
-        folders.append(shared)
+    # Shared jobs of the repo the session is in are found too, when they are for the user; finished ones only when asked for.
+    here = Here(os.getcwd())
+    if here.shared is not None and here.shared.is_dir():
+        folders.append(here.shared)
     for folder in folders:
         exact = folder / f"{job_id}.yaml"
-        if exact.exists() and (include_done or not _is_finished_shared(exact)):
+        if exact.exists() and not _hidden_shared(exact, here, include_done):
             return _read(exact)
-    matches = [p for folder in folders for p in folder.glob(f"{job_id}*.yaml") if include_done or not _is_finished_shared(p)]
+    matches = [p for folder in folders for p in folder.glob(f"{job_id}*.yaml") if not _hidden_shared(p, here, include_done)]
     if len(matches) == 1:
         return _read(matches[0])
     if not matches:
@@ -188,7 +194,7 @@ def list_jobs(include_done: bool = False, errors: list[str] | None = None, at: d
     sweep(at)
     folders = [paths.jobs_dir(), paths.claimed_dir()] + ([paths.done_dir()] if include_done else [])
     jobs = [job for folder in folders for job in _load_dir(folder, errors)]
-    jobs += [j for j in _load_shared(shared_dir(os.getcwd()), errors) if include_done or j.status not in FINISHED]
+    jobs += [j for j in _load_shared(Here(os.getcwd()), errors) if include_done or j.status not in FINISHED]
     return sorted(jobs, key=lambda j: (j.due is None, j.due or at))
 
 
@@ -204,7 +210,7 @@ def due_jobs(at: datetime | None = None, here: str | Here | None = None) -> list
         here = Here.of(here)
         found = [j for j in found if here.has(j)]
         # Shared jobs belong to the checkout they are committed in, so they show only for a folder in it.
-        found += [j for j in _load_shared(here.shared) if j.status not in FINISHED and j.due is not None and j.due <= at]
+        found += [j for j in _load_shared(here) if j.status not in FINISHED and j.due is not None and j.due <= at]
     return sorted(found, key=lambda j: j.due or at)
 
 
@@ -215,7 +221,7 @@ def todos(here: str | Here | None = None, at: datetime | None = None) -> list[Jo
     here = Here.of(here) if here is not None else None
     found = [j for j in _load_dir(paths.jobs_dir()) if j.kind == "todo" and (here is None or here.has(j))]
     if here is not None:
-        found += [j for j in _load_shared(here.shared) if j.kind == "todo" and j.status not in FINISHED]
+        found += [j for j in _load_shared(here) if j.kind == "todo" and j.status not in FINISHED]
     return sorted(found, key=lambda j: (j.expires is None, j.expires or at))
 
 
@@ -247,12 +253,17 @@ class Here:
         self.repo = repo_of(self.folder)
         # The .jcron/ folder of this checkout, where its shared jobs are committed.
         self.shared = shared_dir(self.folder)
+        self.audience = Audience(self.shared.parent if self.shared else None)
         # Repos worked out for older jobs that were saved without one, so each folder costs one git call.
         self._repos: dict[str, str | None] = {}
 
     @classmethod
     def of(cls, here: str | Here) -> Here:
         return here if isinstance(here, Here) else cls(here)
+
+    def visible(self, job: Job) -> bool:
+        """Whether a shared job is for the current user."""
+        return self.audience.visible(job)
 
     def has(self, job: Job) -> bool:
         # A job with no folder is global, such as a global TODO.
@@ -334,6 +345,8 @@ def add(
     branch: str | None = None,
     global_todo: bool = False,
     shared: bool = False,
+    for_users: list[str] | None = None,
+    owner_paths: list[str] | None = None,
     base: datetime | None = None,
 ) -> Job:
     if kind not in KINDS:
@@ -351,12 +364,19 @@ def add(
         shared_folder = shared_dir(folder or os.getcwd())
         if shared_folder is None:
             raise JcronError("a shared job needs a git repo")
+        if not for_users and not owner_paths:
+            raise JcronError("a shared job needs an audience: users (their emails), paths (matched against CODEOWNERS), or both")
+    elif for_users or owner_paths:
+        raise JcronError("users and paths only apply to shared jobs")
     job = Job(id=_new_id(title, shared_folder), kind=kind, title=title.strip(), created=base, folder=folder, branch=branch, notes=notes)
     job.repo = repo_of(folder) if folder and not global_todo else None
     if shared:
         # Folder and repo are paths on this machine, so a job shared with other people does not record them.
         job.folder = None
         job.repo = None
+        job.for_users = list(for_users) if for_users else None
+        job.owner_paths = list(owner_paths) if owner_paths else None
+        _require_creator_in_audience(job, shared_folder.parent)
     if kind == "reminder":
         if at is None:
             raise JcronError("a reminder needs a time (at)")
@@ -388,6 +408,13 @@ def add(
     _write(job, (shared_folder or paths.jobs_dir()) / f"{job.id}.yaml")
     log("add", job, f"kind={kind} " + (f"expires={fmt(job.expires)}" if kind == "todo" else f"due={fmt(job.due)}"), at=base)
     return job
+
+
+def _require_creator_in_audience(job: Job, checkout: Path) -> None:
+    audience = Audience(checkout)
+    if not audience.visible(job):
+        detail = "".join(f" ({w})" for w in audience.warnings)
+        raise JcronError(f"you are not in this job's audience, so you would never see it; add your own email or paths you own{detail}")
 
 
 def claim(job_id: str, session: str, at: datetime | None = None) -> Job:

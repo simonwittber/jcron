@@ -59,6 +59,9 @@ TODOs:
 Shared jobs:
 - A shared job is a YAML file in the repo's .jcron/ folder, committed with the branch, so a dev who checks out the branch gets it.
 - Add one only when the user asks for a job to travel with the branch or be handled by another dev: call `add` with shared=true.
+- A shared job needs an audience: `users` (emails), `paths` (patterns matched against CODEOWNERS), or both. Ask the user who it is for.
+- Jobs for other people are hidden from `due`, `list` and `show`. The creator must be in the audience, or `add` fails.
+- Pass on any "jcron warning" lines to the user. They mean shared jobs may be hidden (no GitHub handle set, or `gh` failed). `jcron setup` saves the handle.
 - It works like any job. There is no claim for it: tell the user, then work on it once they agree.
 - `done` marks the file as done and keeps it. The user commits that change, then the file is deleted in a later commit.
 - Never commit anything. When `due` lists finished shared jobs, tell the user, and delete a file only after they say it is committed.
@@ -116,6 +119,8 @@ def add(
     branch: str | None = None,
     global_todo: bool = False,
     shared: bool = False,
+    users: list[str] | None = None,
+    paths: list[str] | None = None,
 ) -> str:
     """Schedule a job for a later session.
 
@@ -128,11 +133,14 @@ def add(
     global_todo: true for a TODO that is not tied to one project; it then shows in every folder.
     shared: true to save the job in the repo's .jcron/ folder, so it travels with the branch and another dev can pick it up.
     Only when the user asks for a job to be shared with the branch or other devs. The user commits the file.
+    users, paths: required with shared. users are the emails of the people the job is for. paths are patterns such as "Runtime/Physics/**";
+    the job is for whoever CODEOWNERS lists as owner of the matching files. Either one matching a person is enough. The creator must be in the audience.
     """
     folder, branch = store.detect_folder_branch(folder, branch)
     job = store.add(
         kind, title, at=_when(at), cron=cron, condition=condition, every=every,
         expires=_when(expires), notes=notes, folder=folder, branch=branch, global_todo=global_todo, shared=shared,
+        for_users=users, owner_paths=paths,
     )
     return f"Added: {display.line(job, now())}" + (f"\nSaved in {job.path}. The user commits it with the branch." if shared else "")
 
@@ -164,6 +172,8 @@ def due(folder: str | None = None, all_folders: bool = False) -> str:
     here = None if all_folders else store.Here(folder or os.getcwd())
     finished = display.finished_report(store.finished_shared(here)) if here is not None else ""
     reports = [display.due_report(store.due_jobs(at, here), at), display.todo_report(store.todos(here, at), at), finished, stale.report(stale.weekly(at))]
+    if here is not None:
+        reports.append(display.warning_report(here.audience.warnings))
     return "\n\n".join(r for r in reports if r)
 
 

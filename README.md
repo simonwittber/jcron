@@ -56,6 +56,30 @@ Add one with `--shared` (or `shared=true` on the MCP `add` tool) and it is saved
 - jcron and the LLM never commit. You do.
 - Shared check jobs do not expire on their own. Cancel one that is no longer needed.
 
+### Who sees a shared job
+
+A shared job must say who it is for, with `--for` (emails), `--paths` (path patterns), or both:
+
+```
+jcron add reminder "Review the solver" --at "in 3 days" --shared --for alice@corp.com bob@corp.com
+jcron add todo "Retune the broadphase" --shared --paths "Runtime/Physics/**"
+```
+
+- A person sees the job when either field matches them. A job with no audience (from 0.3.0) shows to everyone.
+- `--for` is matched against `git config user.email`.
+- `--paths` is matched against the repo's CODEOWNERS file (`.github/`, the root or `docs/`). The job is for the owners of the files the patterns match. The last matching CODEOWNERS rule wins.
+- CODEOWNERS entries can be a GitHub handle, an email or a team (`@org/team`). Your handle comes from `jcron setup`, which `install-hook` also runs. A command line session asks for it when it is missing.
+- Teams are read through `gh api user/teams` and cached for a day in `~/.jcron/teams-cache.yaml`. If `gh` fails and there is no cache, team-only jobs stay hidden and a warning is shown.
+- Set `ignore_teams: true` in `~/.jcron/config.yaml` to skip team lookups.
+- Jobs for other people are hidden from `due`, `list`, `show`, `todos` and the hook.
+- `add` fails if you are not in the audience, since you would never see the job.
+
+## Once a day
+
+The hook announces each job at most once a day, for every kind of job, TODOs and finished shared jobs included.
+A job that is still due the next day is announced again.
+`jcron due` and the MCP `due` tool always show the full list.
+
 ## Weekly cleanup
 
 Jobs that only show in their own repo can be forgotten, so once a week jcron lists the stale ones from every repo and folder.
@@ -166,7 +190,8 @@ jcron add reminder "Look at CI" --at "tomorrow 9am" --notes "..."
 jcron add repeat "Standup notes" --cron "0 9 * * 1-5"
 jcron add check "Delete branch" --condition "PR 42 is merged" --every 30m --expires "in 2 weeks" --notes "..."
 jcron add todo "Fix the flaky hook test" [--expires "in 2 weeks"] [--global] --notes "..."
-jcron add reminder "Promote the build" --at "in 2 weeks" --shared --notes "..."
+jcron add reminder "Promote the build" --at "in 2 weeks" --shared --for me@corp.com --notes "..."
+jcron setup
 jcron list [--all] [--folder X]
 jcron todos [--folder X] [--all]
 jcron show <id>
@@ -197,6 +222,9 @@ Its instructions tell the LLM when to check for due jobs and how to work through
   claimed/<id>.yaml   jobs a session is working on
   done/<id>.yaml      finished, cancelled or expired jobs
   seen/<session>.txt  jobs the hook already reported to a session
+  announced.yaml      the day each job was last announced by the hook
+  config.yaml         github_handle and ignore_teams
+  teams-cache.yaml    your GitHub teams, refreshed daily
   log.txt             one line per action
 ```
 
