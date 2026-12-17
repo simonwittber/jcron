@@ -2,8 +2,9 @@
 
 Scheduling for agent sessions: work that waits for your next session, in whichever tool you open.
 
-jcron lets an LLM schedule reminders, repeating tasks, condition checks and TODOs, then pick them up in a later session.
+jcron lets an LLM schedule reminders, repeating tasks, condition checks, approvals and TODOs, then pick them up in a later session.
 Jobs are plain YAML files in `~/.jcron/`, so people can read and edit them too.
+Jobs you mark `--auto` can also run on their own: `jcron run` starts a headless Claude when they fall due, and jobs can wait for each other and pass results along.
 
 ## Why
 
@@ -23,15 +24,17 @@ jcron jobs live outside every session and every tool:
 - **Across tools:** any tool that supports MCP can read and act on the same jobs.
 - **With the right tools at hand:** the session that picks up "check whether PR 42 is merged" can run `gh` itself, then do the follow-up work.
 - **Scoped to your work:** each job belongs to a git repo, so a session only hears about jobs for the repo it is in. Other sessions stay undisturbed.
-- **You stay in charge:** a session tells you what is due and asks before taking a job on.
+- **You stay in charge:** a session tells you what is due and asks before taking a job on. Only jobs you mark `--auto` run without asking, and `approval` jobs stop a chain until you answer.
 
-There is no background process.
+By default there is no background process.
 A Claude Code hook reports due jobs before each prompt, and an MCP server gives the LLM tools to act on them.
+If you want jobs to run without a session, start `jcron run` yourself (see [Unattended jobs](#unattended-jobs)).
 
 What jcron does not do:
 
-- Nothing runs while no session is open. A job waits until you next start one. For work that should run unattended, use a cloud routine instead.
-- Jobs live on one machine, in `~/.jcron/`.
+- Nothing runs while no session is open and `jcron run` is not running. A job waits until you next start a session.
+- It does not run jobs on other machines. Jobs live on one machine, in `~/.jcron/`.
+- It does not decide for you. Unattended runs use only the tools you list in the config, and a person answers every approval.
 
 ## Where jobs belong
 
@@ -117,6 +120,12 @@ Nothing changes without your answer. A report you ignore still counts, so the ne
 Check jobs are the exception for step 2: the LLM tests the condition without asking, since testing changes nothing.
 Once the condition is met, the job becomes a normal task and the LLM asks before acting on it.
 
+Three more cases:
+
+- **Blocked jobs** (they wait for other jobs with `after`) are not due, so they are not listed until the jobs they wait for are done.
+- **Approval jobs** are listed as due. The LLM shows you the question and calls `approve` or `reject` only after you answer.
+- **Auto jobs** are normally done by `jcron run` before any session sees them. Sessions leave a job claimed by `auto-<pid>` alone.
+
 ## Install
 
 jcron needs Python 3.11 or newer.
@@ -127,6 +136,8 @@ uv tool install git+https://github.com/simonwittber/jcron
 
 This puts the `jcron` command on your PATH.
 From a clone of this repo, `uv tool install .` or `pip install .` works too.
+To work on jcron, use an editable install: `uv tool install --editable .`. Code changes then apply to the next command you start.
+On Windows, stop running `jcron.exe` processes (MCP servers and `jcron run`) before reinstalling, or `uv` cannot replace the file.
 
 ## Set up Claude Code
 
@@ -177,6 +188,10 @@ Ask "anything due in jcron?" to check by hand.
 - **repeat:** due on a cron rule, such as `0 9 * * 1-5` (9am on weekdays). Finishing one run schedules the next.
 - **check:** a plain-text condition, such as "PR 42 is merged", checked on an interval. The LLM tests the condition with its own tools and reports back. Once the condition is met, the job becomes a normal due task.
 - **todo:** something to do some time, with no due time. It belongs to a folder, or is global. It expires after 30 days unless you give another time.
+- **approval:** a question for you, in its notes, such as "Ship build 42 to staging?". It never runs Claude. You answer with `jcron approve` or `jcron reject`, and jobs that wait for it follow your answer.
+
+Any job except an approval, a TODO or a shared job can be `--auto`.
+Any job except a shared job can wait for other jobs with `--after`.
 
 ## TODOs
 
@@ -202,34 +217,38 @@ jcron add reminder "Look at CI" --at "tomorrow 9am" --notes "..."
 jcron add repeat "Standup notes" --cron "0 9 * * 1-5"
 jcron add check "Delete branch" --condition "PR 42 is merged" --every 30m --expires "in 2 weeks" --notes "..."
 jcron add todo "Fix the flaky hook test" [--expires "in 2 weeks"] [--global] --notes "..."
+jcron add approval "Ship build 42?" --notes "Shall we ship build 42 to staging?"
 jcron add reminder "Promote the build" --at "in 2 weeks" --shared --for me@corp.com --notes "..."
-jcron setup [--host github.example.com]
-jcron update [--yes]
+jcron add reminder "Tidy the logs" --at "tomorrow 9am" --auto --notes "..."
+jcron add reminder "Ship" --at now --auto --after <id> [<id> ...]
+
 jcron list [--all] [--folder X]
 jcron todos [--folder X] [--all]
 jcron show <id>
 jcron due [--all]
+
 jcron claim <id>
 jcron release <id> [--notes ...]
-jcron done <id> [--notes ...]
+jcron done <id> [--notes ...] [--output "what the job produced"]
 jcron check <id> --met | --not-yet
-jcron snooze <id> --until "in 1h"
-jcron cancel <id>
-jcron edit <id> [--title ...] [--append ...] [--at ...] [--auto | --no-auto] ...
-jcron add reminder "Tidy the logs" --at "tomorrow 9am" --auto --notes "..."
-jcron run [--loop [--every 5m]] [--parallel N] [--dry-run]
-jcron add reminder "Ship" --at now --after <id> [<id> ...]
-jcron add approval "Ship build 42?" --notes "Shall we ship build 42 to staging?"
 jcron approve <id> [--notes ...]
 jcron reject <id> [--notes ...]
-jcron done <id> --output "what the job produced"
+jcron snooze <id> --until "in 1h"
+jcron cancel <id>
+jcron edit <id> [--title ...] [--append ...] [--at ...] [--auto | --no-auto] [--after [<id> ...]] ...
+
+jcron run [--loop [--every 5m]] [--parallel N] [--dry-run]
+jcron setup [--host github.example.com]
+jcron update [--yes]
+jcron install-hook
 ```
 
 - An id can be shortened to any unique start, for example `jcron show look-at`.
 - Times accept `in 2h`, `+30m`, `tomorrow 9am`, `friday 14:00` or ISO times, and are stored in local time with the UTC offset.
 - `--notes-file path` (or `-` for stdin) reads long notes from a file.
 - `add` records the current folder, git branch and repo. `--folder` and `--branch` override the folder and branch.
-- `due` lists jobs for the current repo (or folder, outside git). `--all` lists them for every repo and folder.
+- `due` lists jobs for the current repo (or folder, outside git). `--all` lists them for every repo and folder. It also reports jobs that wait for a cancelled, expired or missing job.
+- `edit --after` replaces the jobs a job waits for. Give no ids to clear them.
 
 The MCP server exposes the same actions as tools: `add`, `list`, `show`, `due`, `claim`, `release`, `done`, `check`, `snooze`, `cancel`, `edit`, `todos`, `approve` and `reject`.
 Its instructions tell the LLM when to check for due jobs and how to work through them.
@@ -238,15 +257,26 @@ Its instructions tell the LLM when to check for due jobs and how to work through
 
 A job added with `--auto` can be done without a session.
 `jcron run` finds the due auto jobs, claims each one as `auto-<pid>`, and runs `claude -p` in the job's folder with the title and notes as the prompt.
-When Claude finishes, jcron calls `done` with a short summary.
+When Claude finishes, jcron calls `done` with a short summary and saves the reply as the job's `output`.
 If it fails or times out, the job is snoozed (default: 60 minutes) with a note, so it is not retried on every round.
+
+`claude` must be on your PATH and logged in. Start with a safe test:
+
+```
+jcron add reminder "Say hello" --at now --auto --notes "Reply with the word hello"
+jcron run --dry-run     # lists what would run
+jcron run               # runs it
+```
+
+By default a run may only use `Read`, `Glob` and `Grep`.
+Give it more in the config (see below), such as `mcp__yamato` or `Bash(gh:*)`. Anything you allow, an unattended run can do.
 
 - **Check jobs:** Claude tests the condition and ends its reply with `CONDITION: MET` or `CONDITION: NOT MET`. When met, the job becomes a due task, and the next run does it.
 - **Never automatic:** shared jobs and TODOs.
-- **Trigger:** run `jcron run` from Windows Task Scheduler or cron, or leave `jcron run --loop --every 5m` running. Only one runner works at a time (`~/.jcron/run.lock`).
+- **Trigger:** run `jcron run` from a scheduler, or leave `jcron run --loop --every 5m` running and press Ctrl+C to stop it. A running job is released when you stop. On Windows, `schtasks /create /sc minute /mo 5 /tn jcron-run /tr "jcron run"` runs it every 5 minutes. Only one runner works at a time (`~/.jcron/run.lock`).
 - **Output:** one line per run in `~/.jcron/log.txt`, and the full output in `~/.jcron/runs/`.
 - **Dry run:** `jcron run --dry-run` lists what would run.
-- **Parallel:** `--parallel N` runs up to N jobs at once (default 1). Claims are atomic, so a job never runs twice.
+- **Parallel:** `--parallel N` runs up to N jobs at once (default 1). Claims are atomic, so a job never runs twice. With more than 1, Ctrl+C may wait for the running jobs to end.
 - **Same pass:** after a round, the runner looks again, so a met check or a job that was waiting runs without waiting for the next round.
 - **Tools a run may not use:** `done`, `check`, `claim`, `release`, `snooze`, `approve` and `reject` are always denied, so only jcron records results and only a person decides approvals.
 
@@ -257,6 +287,21 @@ If it fails or times out, the job is snoozed (default: 60 minutes) with a note, 
 - **Stuck jobs:** if a job it waits for is cancelled, expired or missing, the job stays blocked. `due` and the session-start hook tell the user, who then cancels it or changes `after` with `jcron edit <id> --after ...`.
 - **Approvals:** a job of kind `approval` holds a question in its notes and never runs Claude. It shows up as due, and the user answers with `jcron approve` or `jcron reject`. Approving makes it done, so jobs that wait for it can run. Rejecting cancels it, and those jobs stay blocked for the user to decide.
 - **Follow-up jobs from runs:** with the jcron tools allowed, a run can add jobs with `auto` and `after`. Each records its `parent` and `depth`. The limits `max_chain_depth` (3) and `max_new_jobs` (5 per run) stop a chain from growing without end.
+
+Example: ask for approval, then ship, then report. Each `add` prints the id of the new job.
+
+```
+jcron add approval "Approve build 42" --notes "Build 42 passed CI. Ship to staging?"
+#   Added approve-build-42-1a2b
+jcron add reminder "Ship build 42" --at now --auto --after approve-build-42-1a2b
+#   Added ship-build-42-3c4d
+jcron add reminder "Report on shipping" --at now --auto --after ship-build-42-3c4d
+jcron approve approve-build-42-1a2b
+```
+
+Approving makes the shipping job due, and the next `jcron run` does it.
+The report job then gets the shipping job's output in its prompt.
+If you reject the approval instead, both jobs stay blocked and `jcron due` asks what to do with them.
 
 Settings live in `~/.jcron/config.yaml`. A job can override all but `claude_command` with an `auto:` mapping in its file.
 
@@ -282,7 +327,9 @@ auto:
   done/<id>.yaml      finished, cancelled or expired jobs
   seen/<session>.txt  jobs the hook already reported to a session
   announced.yaml      the day each job was last announced by the hook
-  config.yaml         github_handles (by host), ignore_teams and check_updates
+  runs/<id>-<time>.txt  the full output of each unattended run
+  run.lock            the process id of the running `jcron run`
+  config.yaml         github_handles (by host), ignore_teams, check_updates and the auto settings
   update-check.yaml   the newest release seen, and when
   teams-cache.yaml    your GitHub teams per host, refreshed daily
   log.txt             one line per action
@@ -295,6 +342,7 @@ Set `JCRON_HOME` to use a different folder.
 - Check jobs past their expiry move to `done/` with status `expired`.
 - Expired TODOs stay in `jobs/` until you confirm their removal.
 - Unknown keys added by hand are kept when jcron saves a job.
+- Fields for unattended jobs: `auto` (settings overrides, `{}` for none), `after` (ids to wait for), `output` (what the job produced), and `parent` and `depth` (for jobs made by a run).
 
 Example job file:
 
@@ -321,6 +369,9 @@ notes: |
 uv sync
 uv run pytest
 ```
+
+The tests use a fake `claude` script, so they never call the real one.
+Design notes are in [notes/](notes/).
 
 ## License
 
