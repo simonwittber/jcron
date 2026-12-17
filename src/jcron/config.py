@@ -39,6 +39,31 @@ def check_updates() -> bool:
     return load().get("check_updates") is not False
 
 
+# Settings for unattended runs. A job's `auto` mapping may override every key except claude_command.
+AUTO_DEFAULTS = {
+    "claude_command": "claude",
+    "allowed_tools": ["Read", "Glob", "Grep"],
+    "max_turns": 20,
+    "timeout_minutes": 30,
+    "retry_minutes": 60,
+    "model": None,
+    "max_chain_depth": 3,
+    "max_new_jobs": 5,
+    "output_limit": 4000,
+}
+AUTO_JOB_KEYS = tuple(k for k in AUTO_DEFAULTS if k != "claude_command")
+
+
+def auto_settings(job_overrides: dict | None = None) -> dict:
+    """The unattended-run settings: built-in defaults, then the `auto` mapping in config.yaml, then the job's own."""
+    settings = dict(AUTO_DEFAULTS)
+    saved = load().get("auto")
+    if isinstance(saved, dict):
+        settings.update(saved)
+    settings.update(job_overrides or {})
+    return settings
+
+
 def handles() -> dict[str, str]:
     """The saved GitHub handles by host. The single `github_handle` of 0.5.0 counts as the github.com handle."""
     data = load()

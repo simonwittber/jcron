@@ -33,6 +33,7 @@ When to look:
 Working on a due job:
 - Never claim a job on your own. Tell the user what is due (use `show` to read the notes) and ask whether to take it on now.
 - Only when the user says yes, call `claim`, so no other session takes the same job.
+- A job claimed by a session named "auto-..." is being done unattended by `jcron run`. Leave it alone.
 - If the user says not now, offer to `snooze` it. Otherwise leave it for another session.
 - When finished, call `done` with a short note on the outcome. For a repeat job this schedules the next run.
 - If you cannot finish, call `release` (or `snooze` to a later time) with a note on what you learned.
@@ -65,6 +66,21 @@ Shared jobs:
 - It works like any job. There is no claim for it: tell the user, then work on it once they agree.
 - `done` marks the file as done and keeps it. The user commits that change, then the file is deleted in a later commit.
 - Never commit anything. When `due` lists finished shared jobs, tell the user, and delete a file only after they say it is committed.
+
+Approvals:
+- An approval job holds a question for the user in its notes. It never runs on its own.
+- When one is due, show the user the question (use `show`) and ask for a yes or no.
+- Only after the user answers, call `approve` or `reject` with their words as the note. Never decide it yourself.
+- Jobs that wait for an approval stay blocked until it is approved. A rejection leaves them blocked for the user to decide.
+
+Jobs that wait for other jobs:
+- `after` on `add` or `edit` lists ids of jobs that must be done first. A job with unfinished `after` jobs is blocked and not due.
+- `done` takes an optional `output`: what the job produced. It is passed to the jobs that waited for it.
+- When `due` says jobs wait for a cancelled, expired or missing job, tell the user and ask whether to cancel them or change what they wait for (`edit` after).
+
+Unattended jobs:
+- `auto` on `add` lets `jcron run` do the job without a session. Set it only when the user asks for it.
+- A run may add follow-up jobs with `after` and `auto`. The jobs it makes are limited in number and depth.
 
 Weekly cleanup:
 - Once a week, the first session start (or `due` call) lists stale jobs from every repo and folder.
@@ -107,7 +123,7 @@ def _when(text: str | None):
 
 @tool()
 def add(
-    kind: Literal["reminder", "repeat", "check", "todo"],
+    kind: Literal["reminder", "repeat", "check", "todo", "approval"],
     title: str,
     notes: str = "",
     at: str | None = None,
@@ -121,12 +137,17 @@ def add(
     shared: bool = False,
     users: list[str] | None = None,
     paths: list[str] | None = None,
+    auto: bool = False,
+    after: list[str] | None = None,
 ) -> str:
     """Schedule a job for a later session.
 
     kind: "reminder" (due once at `at`), "repeat" (due on the `cron` rule, e.g. "0 9 * * 1-5"),
     "check" (test the plain-text `condition` every `every`, e.g. "30m"; optional `expires`),
-    or "todo" (no due time; listed at session start; `expires` defaults to 30 days).
+    "todo" (no due time; listed at session start; `expires` defaults to 30 days),
+    or "approval" (notes hold a question; waits for the user to approve or reject it; never runs on its own).
+    after: ids of jobs that must be done first. This job stays blocked until they are, and gets their output.
+    auto: true to let `jcron run` do this job unattended. Only when the user asks for it. Not for approvals, TODOs or shared jobs.
     notes: everything a fresh session needs to act; for check jobs, what to do once the condition is met.
     at: "in 2h", "tomorrow 9am" or an ISO time. For check jobs it sets the first check (default: now + every).
     folder: your current working directory. branch: defaults to the folder's current git branch.
@@ -140,7 +161,7 @@ def add(
     job = store.add(
         kind, title, at=_when(at), cron=cron, condition=condition, every=every,
         expires=_when(expires), notes=notes, folder=folder, branch=branch, global_todo=global_todo, shared=shared,
-        for_users=users, owner_paths=paths,
+        for_users=users, owner_paths=paths, auto={} if auto else None, after=after, parent=os.environ.get("JCRON_JOB_ID"),
     )
     return f"Added: {display.line(job, now())}" + (f"\nSaved in {job.path}. The user commits it with the branch." if shared else "")
 
@@ -171,7 +192,8 @@ def due(folder: str | None = None, all_folders: bool = False) -> str:
     at = now()
     here = None if all_folders else store.Here(folder or os.getcwd())
     finished = display.finished_report(store.finished_shared(here)) if here is not None else ""
-    reports = [display.due_report(store.due_jobs(at, here), at), display.todo_report(store.todos(here, at), at), finished, stale.report(stale.weekly(at))]
+    stuck = display.stuck_report(store.stuck_jobs(here))
+    reports = [display.due_report(store.due_jobs(at, here), at), stuck, display.todo_report(store.todos(here, at), at), finished, stale.report(stale.weekly(at))]
     if here is not None:
         reports.append(display.warning_report(here.audience.warnings))
     return "\n\n".join(r for r in reports if r)
@@ -201,9 +223,10 @@ def release(id: str, notes: str | None = None) -> str:
 
 
 @tool()
-def done(id: str, notes: str | None = None) -> str:
-    """Finish a job, with a short note on the outcome. A repeat job moves to its next run instead."""
-    job = store.done(id, notes)
+def done(id: str, notes: str | None = None, output: str | None = None) -> str:
+    """Finish a job, with a short note on the outcome. A repeat job moves to its next run instead.
+    output: what the job produced, passed to the jobs that wait for it (their `after`)."""
+    job = store.done(id, notes, output=output)
     if job.kind == "repeat":
         return f"Done. Next run: {display.line(job, now())}"
     return f"Done: {job.id}"
@@ -220,6 +243,18 @@ def check(id: str, met: bool, notes: str | None = None) -> str:
     if met:
         return f"Condition met. {job.id} is now due as a task; do what its notes say, then call done."
     return f"Not yet. Next check: {display.line(job, now())}"
+
+
+@tool()
+def approve(id: str, notes: str | None = None) -> str:
+    """Approve an approval job. Only after the user has said yes. Jobs that wait for it can then run."""
+    return f"Approved: {store.approve(id, notes).id}"
+
+
+@tool()
+def reject(id: str, notes: str | None = None) -> str:
+    """Reject an approval job. Only after the user has said no. Jobs that wait for it stay blocked until the user decides."""
+    return f"Rejected: {store.reject(id, notes).id}"
 
 
 @tool()
@@ -249,11 +284,14 @@ def edit(
     expires: str | None = None,
     folder: str | None = None,
     branch: str | None = None,
+    after: list[str] | None = None,
+    auto: bool | None = None,
 ) -> str:
-    """Change fields on a job. notes replaces the notes; append_notes adds a dated line. at sets a new due time."""
+    """Change fields on a job. notes replaces the notes; append_notes adds a dated line. at sets a new due time.
+    after replaces the jobs this one waits for (an empty list clears them). auto turns unattended runs on or off; only when the user asks."""
     job = store.edit(
         id, title=title, notes=notes, append_notes=append_notes, at=_when(at), cron=cron,
-        condition=condition, every=every, expires=_when(expires), folder=folder, branch=branch,
+        condition=condition, every=every, expires=_when(expires), folder=folder, branch=branch, after=after, auto=auto,
     )
     return f"Updated: {display.line(job, now())}"
 

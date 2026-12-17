@@ -3,6 +3,27 @@
 All notable changes to jcron are listed here.
 Each release on GitHub also has notes generated from its commits.
 
+## 0.7.0 (2026-12-17)
+
+### Added
+- Jobs can wait for other jobs with `after`. A blocked job is not due until they are all done.
+- A finished job keeps an `output`, which is passed to the jobs that waited for it.
+- The `approval` job kind, with `jcron approve` and `jcron reject` and matching MCP tools.
+- `jcron run --parallel N` runs several jobs at once.
+- The MCP `add` tool takes `auto` and `after`. Jobs made during a run record their `parent` and `depth`, within `max_chain_depth` and `max_new_jobs`.
+- `due` and the session-start hook report jobs that wait for a cancelled, expired or missing job.
+
+### Changed
+- `jcron run` looks for due jobs again after each round, so a met check and the jobs waiting on it run in the same pass.
+- Unattended runs are denied the jcron tools `done`, `check`, `claim`, `release`, `snooze`, `approve` and `reject`.
+
+## 0.6.0 (2026-12-17)
+
+### Added
+- `jcron run` does due jobs marked `--auto` without a session, using a headless `claude -p`. `--loop` keeps running, and `--dry-run` lists what would run.
+- `auto` settings in `config.yaml` (allowed tools, turn limit, timeout, retry delay, model), which a job can override.
+- Run output is saved in `~/.jcron/runs/`, with one line per run in `log.txt`.
+
 ## 0.5.2 (2026-12-17)
 
 ### Changed

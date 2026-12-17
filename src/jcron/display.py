@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 
 from .model import Job
-from .store import is_abandoned, is_finished, is_shared, todo_state, where
+from .store import blockers, is_abandoned, is_finished, is_shared, stuck_by, todo_state, where
 from .timeparse import human
 
 
@@ -17,6 +17,8 @@ def state(job: Job, at: datetime) -> str:
         return "abandoned" if is_abandoned(job, at) else "claimed"
     if job.kind == "todo":
         return todo_state(job, at)
+    if blockers(job):
+        return "blocked"
     if job.due is not None and job.due <= at:
         return "check due" if job.kind == "check" and job.condition_met is None else "due"
     return "waiting"
@@ -26,6 +28,8 @@ def reason(job: Job, at: datetime) -> str:
     """One phrase saying what a due job needs."""
     if where(job) == "claimed":
         return f"claimed by {job.claimed_by}, which looks abandoned"
+    if job.kind == "approval":
+        return "needs the user's approval: ask them, then call approve or reject"
     if job.kind == "check" and job.condition_met is None:
         return f"test the condition: {job.condition}"
     if job.kind == "check":
@@ -51,7 +55,9 @@ def _when(job: Job, at: datetime) -> str:
 
 def line(job: Job, at: datetime) -> str:
     when = _when(job, at)
-    return f"{job.id}  [{state(job, at)}] {job.kind}  {when}  {job.title}"
+    text = f"{job.id}  [{state(job, at)}] {job.kind}  {when}  {job.title}"
+    waiting = [] if is_finished(job) else blockers(job)
+    return f"{text}  (waiting for: {', '.join(waiting)})" if waiting else text
 
 
 def table(jobs: list[Job], at: datetime) -> str:
@@ -68,6 +74,18 @@ def due_report(jobs: list[Job], at: datetime) -> str:
     lines = [f"jcron: {len(jobs)} job(s) need attention. Tell the user what is due and ask before claiming any job. Mention each job once; do not list them again later in the session."]
     for job in jobs:
         lines.append(f"- {job.id} [{job.kind}] {job.title} ({place(job)}): {reason(job, at)}")
+    return "\n".join(lines)
+
+
+def stuck_report(jobs: list[Job]) -> str:
+    """Jobs waiting for a job that was cancelled, expired or is missing."""
+    if not jobs:
+        return ""
+    lines = [
+        f"jcron: {len(jobs)} job(s) wait for a job that will never finish. "
+        "Tell the user, and ask whether to cancel them or change what they wait for (edit after)."
+    ]
+    lines += [f"- {job.id} {job.title}: waiting for {', '.join(stuck_by(job))}" for job in jobs]
     return "\n".join(lines)
 
 

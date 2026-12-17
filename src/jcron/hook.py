@@ -10,7 +10,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import announced, paths, stale, store, updates
-from .display import due_report, finished_report, todo_report, warning_report
+from .display import due_report, finished_report, stuck_report, todo_report, warning_report
 from .model import Job
 from .timeparse import fmt, now
 
@@ -113,7 +113,9 @@ def _gather(event: dict, at: datetime) -> tuple[list[Job], list[Job], list, list
     # TODOs, warnings and the stale report are listed at session start only, so they do not nag on every prompt.
     if not start:
         return jobs, [], [], [], []
-    return jobs, todos, stale.weekly(at), finished, _notices(here.audience.warnings, updates.announce(at))
+    notices = _notices(here.audience.warnings, updates.announce(at))
+    stuck = stuck_report(store.stuck_jobs(here))
+    return jobs, todos, stale.weekly(at), finished, notices + [stuck] if stuck else notices
 
 
 def _notices(warnings: list[str], new_release: str | None) -> list[str]:

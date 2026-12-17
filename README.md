@@ -215,7 +215,14 @@ jcron done <id> [--notes ...]
 jcron check <id> --met | --not-yet
 jcron snooze <id> --until "in 1h"
 jcron cancel <id>
-jcron edit <id> [--title ...] [--append ...] [--at ...] ...
+jcron edit <id> [--title ...] [--append ...] [--at ...] [--auto | --no-auto] ...
+jcron add reminder "Tidy the logs" --at "tomorrow 9am" --auto --notes "..."
+jcron run [--loop [--every 5m]] [--parallel N] [--dry-run]
+jcron add reminder "Ship" --at now --after <id> [<id> ...]
+jcron add approval "Ship build 42?" --notes "Shall we ship build 42 to staging?"
+jcron approve <id> [--notes ...]
+jcron reject <id> [--notes ...]
+jcron done <id> --output "what the job produced"
 ```
 
 - An id can be shortened to any unique start, for example `jcron show look-at`.
@@ -224,8 +231,47 @@ jcron edit <id> [--title ...] [--append ...] [--at ...] ...
 - `add` records the current folder, git branch and repo. `--folder` and `--branch` override the folder and branch.
 - `due` lists jobs for the current repo (or folder, outside git). `--all` lists them for every repo and folder.
 
-The MCP server exposes the same actions as tools: `add`, `list`, `show`, `due`, `claim`, `release`, `done`, `check`, `snooze`, `cancel`, `edit` and `todos`.
+The MCP server exposes the same actions as tools: `add`, `list`, `show`, `due`, `claim`, `release`, `done`, `check`, `snooze`, `cancel`, `edit`, `todos`, `approve` and `reject`.
 Its instructions tell the LLM when to check for due jobs and how to work through them.
+
+## Unattended jobs
+
+A job added with `--auto` can be done without a session.
+`jcron run` finds the due auto jobs, claims each one as `auto-<pid>`, and runs `claude -p` in the job's folder with the title and notes as the prompt.
+When Claude finishes, jcron calls `done` with a short summary.
+If it fails or times out, the job is snoozed (default: 60 minutes) with a note, so it is not retried on every round.
+
+- **Check jobs:** Claude tests the condition and ends its reply with `CONDITION: MET` or `CONDITION: NOT MET`. When met, the job becomes a due task, and the next run does it.
+- **Never automatic:** shared jobs and TODOs.
+- **Trigger:** run `jcron run` from Windows Task Scheduler or cron, or leave `jcron run --loop --every 5m` running. Only one runner works at a time (`~/.jcron/run.lock`).
+- **Output:** one line per run in `~/.jcron/log.txt`, and the full output in `~/.jcron/runs/`.
+- **Dry run:** `jcron run --dry-run` lists what would run.
+- **Parallel:** `--parallel N` runs up to N jobs at once (default 1). Claims are atomic, so a job never runs twice.
+- **Same pass:** after a round, the runner looks again, so a met check or a job that was waiting runs without waiting for the next round.
+- **Tools a run may not use:** `done`, `check`, `claim`, `release`, `snooze`, `approve` and `reject` are always denied, so only jcron records results and only a person decides approvals.
+
+## Chains of jobs
+
+- **Dependencies:** `--after <id> ...` (or `after` on the MCP `add` and `edit`) keeps a job blocked until every listed job is done. `jcron list` shows `[blocked]` with what it waits for. Repeat and shared jobs cannot be waited for, and loops are refused.
+- **Output:** when a run finishes, its reply is saved in the job's `output:` field (trimmed to `output_limit`). The jobs that waited for it get it in their prompt under "Results from earlier jobs". `jcron done --output` sets it by hand.
+- **Stuck jobs:** if a job it waits for is cancelled, expired or missing, the job stays blocked. `due` and the session-start hook tell the user, who then cancels it or changes `after` with `jcron edit <id> --after ...`.
+- **Approvals:** a job of kind `approval` holds a question in its notes and never runs Claude. It shows up as due, and the user answers with `jcron approve` or `jcron reject`. Approving makes it done, so jobs that wait for it can run. Rejecting cancels it, and those jobs stay blocked for the user to decide.
+- **Follow-up jobs from runs:** with the jcron tools allowed, a run can add jobs with `auto` and `after`. Each records its `parent` and `depth`. The limits `max_chain_depth` (3) and `max_new_jobs` (5 per run) stop a chain from growing without end.
+
+Settings live in `~/.jcron/config.yaml`. A job can override all but `claude_command` with an `auto:` mapping in its file.
+
+```yaml
+auto:
+  claude_command: claude
+  allowed_tools: [Read, Glob, Grep, "Bash(git status)"]  # default: Read, Glob, Grep
+  max_turns: 20
+  timeout_minutes: 30
+  retry_minutes: 60
+  model: null
+  max_chain_depth: 3
+  max_new_jobs: 5
+  output_limit: 4000
+```
 
 ## Storage
 

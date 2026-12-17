@@ -12,10 +12,10 @@ import yaml
 
 from .timeparse import to_local
 
-KINDS = ("reminder", "repeat", "check", "todo")
+KINDS = ("reminder", "repeat", "check", "todo", "approval")
 TIME_FIELDS = ("created", "due", "expires", "condition_met", "claimed_at", "last_done", "finished")
-TEXT_FIELDS = ("id", "kind", "title", "status", "folder", "branch", "repo", "repeat","condition", "check_every", "claimed_by")
-LIST_FIELDS = ("for_users", "owner_paths")
+TEXT_FIELDS = ("id", "kind", "title", "status", "folder", "branch", "repo", "repeat","condition", "check_every", "claimed_by", "parent", "output")
+LIST_FIELDS = ("for_users", "owner_paths", "after")
 # Field names that differ from their YAML keys ("for" is a Python keyword).
 YAML_KEYS = {"for_users": "for", "owner_paths": "paths"}
 
@@ -44,6 +44,15 @@ class Job:
     claimed_at: datetime | None = None
     last_done: datetime | None = None
     finished: datetime | None = None
+    # Set when `jcron run` may do this job unattended. Holds per-job overrides of the settings in config.yaml.
+    auto: dict | None = None
+    # Ids of jobs that must be done before this one is due.
+    after: list[str] | None = None
+    # The job that created this one during an unattended run, and how many runs deep the chain is.
+    parent: str | None = None
+    depth: int | None = None
+    # What the job produced, passed to the jobs that wait for it.
+    output: str | None = None
     notes: str = ""
     # Keys jcron does not know about, kept so hand edits survive a save.
     extra: dict = field(default_factory=dict)
@@ -88,6 +97,8 @@ class Job:
             if values.get(name) is not None:
                 items = values[name] if isinstance(values[name], list) else [values[name]]
                 values[name] = [str(i) for i in items]
+        if "auto" in values:
+            values["auto"] = _as_auto(values["auto"])
         values["notes"] = str(values.get("notes") or "")
         return cls(**values, extra=extra, path=path)
 
@@ -98,6 +109,16 @@ _FIELD_NAMES = {key: name for name, key in YAML_KEYS.items()}
 def make_id(title: str) -> str:
     slug = "-".join(re.findall(r"[a-z0-9]+", title.lower()))[:32].strip("-") or "job"
     return f"{slug}-{secrets.token_hex(2)}"
+
+
+def _as_auto(value) -> dict | None:
+    if value is None or value is False:
+        return None
+    if value is True:
+        return {}
+    if isinstance(value, dict):
+        return value
+    raise ValueError("auto must be true or a mapping of settings")
 
 
 def _as_time(value) -> datetime:

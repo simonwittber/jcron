@@ -7,10 +7,12 @@ import os
 import sys
 from pathlib import Path
 
-from . import audience, config, display, store
+import threading
+
+from . import audience, config, display, runner, store
 from .model import KINDS
 from .store import JcronError
-from .timeparse import now, parse_when
+from .timeparse import now, parse_duration, parse_when
 
 
 def _session(args) -> str:
@@ -46,6 +48,9 @@ def cmd_add(args) -> None:
         shared=args.shared,
         for_users=args.for_users,
         owner_paths=args.owner_paths,
+        auto={} if args.auto else None,
+        after=args.after,
+        parent=os.environ.get("JCRON_JOB_ID"),
     )
     print(f"Added {display.line(job, now())}")
     if args.shared:
@@ -80,6 +85,9 @@ def cmd_due(args) -> None:
     at = now()
     here = None if args.all else store.Here(os.getcwd())
     print(display.due_report(store.due_jobs(at, here), at))
+    stuck_text = display.stuck_report(store.stuck_jobs(here))
+    if stuck_text:
+        print(f"\n{stuck_text}")
     todo_text = display.todo_report(store.todos(here, at), at)
     if todo_text:
         print(f"\n{todo_text}")
@@ -112,8 +120,16 @@ def cmd_release(args) -> None:
     print(f"Released {display.line(job, now())}")
 
 
+def cmd_approve(args) -> None:
+    print(f"Approved: {store.approve(args.id, _notes(args)).id}")
+
+
+def cmd_reject(args) -> None:
+    print(f"Rejected: {store.reject(args.id, _notes(args)).id}")
+
+
 def cmd_done(args) -> None:
-    job = store.done(args.id, _notes(args))
+    job = store.done(args.id, _notes(args), output=args.output)
     if job.kind == "repeat":
         print(f"Done. Next run: {display.line(job, now())}")
     else:
@@ -152,8 +168,32 @@ def cmd_edit(args) -> None:
         expires=_when(args.expires),
         folder=args.folder,
         branch=args.branch,
+        auto=args.auto,
+        after=args.after,
     )
     print(f"Updated {display.line(job, now())}")
+
+
+def cmd_run(args) -> None:
+    if args.parallel < 1:
+        raise ValueError("--parallel must be at least 1")
+    if args.dry_run:
+        at = now()
+        jobs = runner.due_auto_jobs(at)
+        print("\n".join(display.line(j, at) for j in jobs) if jobs else "No auto jobs are due.")
+        return
+    if not args.loop:
+        results = runner.run_once(args.parallel)
+        print("\n".join(results) if results else "No auto jobs are due.")
+        return
+    every = parse_duration(args.every)
+    stop = threading.Event()
+    print(f"Running due auto jobs every {args.every}. Press Ctrl+C to stop.")
+    try:
+        runner.run_loop(every, stop, lambda results: print("\n".join(results), flush=True) if results else None, parallel=args.parallel)
+    except KeyboardInterrupt:
+        stop.set()
+        print("Stopped.")
 
 
 def cmd_mcp(args) -> None:
@@ -235,6 +275,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--shared", action="store_true", help="save in the repo's .jcron/ folder, to be committed with the branch")
     p.add_argument("--for", dest="for_users", nargs="+", metavar="EMAIL", help="shared jobs: emails of the people the job is for")
     p.add_argument("--paths", dest="owner_paths", nargs="+", metavar="PATTERN", help="shared jobs: path patterns; the job is for their CODEOWNERS owners")
+    p.add_argument("--auto", action="store_true", help="let `jcron run` do this job unattended with a headless Claude")
+    p.add_argument("--after", nargs="+", metavar="ID", help="ids of jobs that must be done first; their output is passed to this job")
     _add_notes_options(p)
     p.set_defaults(func=cmd_add)
 
@@ -262,6 +304,8 @@ def build_parser() -> argparse.ArgumentParser:
         ("release", cmd_release, "give a claimed job back without finishing it"),
         ("done", cmd_done, "finish a job (repeat jobs move to their next run)"),
         ("cancel", cmd_cancel, "cancel a job"),
+        ("approve", cmd_approve, "approve an approval job; jobs that wait for it can then run"),
+        ("reject", cmd_reject, "reject an approval job; jobs that wait for it stay blocked until you decide"),
     ):
         p = sub.add_parser(name, help=text)
         p.add_argument("id")
@@ -269,6 +313,8 @@ def build_parser() -> argparse.ArgumentParser:
             p.add_argument("--session", help="who is claiming (default: $JCRON_SESSION or the parent process id)")
         else:
             _add_notes_options(p)
+        if name == "done":
+            p.add_argument("--output", help="what the job produced, passed to the jobs that wait for it")
         p.set_defaults(func=func)
 
     p = sub.add_parser("check", help="report the result of a check job")
@@ -296,8 +342,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--expires")
     p.add_argument("--folder")
     p.add_argument("--branch", help="new branch, or '' to clear it")
+    p.add_argument("--auto", action=argparse.BooleanOptionalAction, default=None, help="allow or stop unattended runs of this job")
+    p.add_argument("--after", nargs="*", metavar="ID", help="replace the jobs this one waits for; give no ids to clear them")
     _add_notes_options(p)
     p.set_defaults(func=cmd_edit)
+
+    p = sub.add_parser("run", help="do due auto jobs with a headless Claude, without a session")
+    p.add_argument("--loop", action="store_true", help="keep running, checking for due jobs every --every")
+    p.add_argument("--every", default="5m", help="loop mode: how often to look for due jobs (default: 5m)")
+    p.add_argument("--dry-run", action="store_true", help="list the auto jobs that are due and run nothing")
+    p.add_argument("--parallel", type=int, default=1, metavar="N", help="run up to N jobs at the same time (default: 1)")
+    p.set_defaults(func=cmd_run)
 
     p = sub.add_parser("mcp", help="run the MCP server over stdio")
     p.set_defaults(func=cmd_mcp)

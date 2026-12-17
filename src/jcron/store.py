@@ -12,7 +12,7 @@ from pathlib import Path
 
 import yaml
 
-from . import paths, schedule
+from . import config, deps, paths, schedule
 from .audience import Audience
 from .model import KINDS, Job, make_id
 from .timeparse import fmt, now, parse_duration
@@ -203,7 +203,7 @@ def due_jobs(at: datetime | None = None, here: str | Here | None = None) -> list
     With `here` (a folder), only the jobs that belong to that folder's repo."""
     at = at or now()
     sweep(at)
-    ready = [j for j in _load_dir(paths.jobs_dir()) if j.due is not None and j.due <= at]
+    ready = [j for j in _load_dir(paths.jobs_dir()) if j.due is not None and j.due <= at and not blockers(j)]
     abandoned = [j for j in _load_dir(paths.claimed_dir()) if is_abandoned(j, at)]
     found = ready + abandoned
     if here is not None:
@@ -212,6 +212,35 @@ def due_jobs(at: datetime | None = None, here: str | Here | None = None) -> list
         # Shared jobs belong to the checkout they are committed in, so they show only for a folder in it.
         found += [j for j in _load_shared(here) if j.status not in FINISHED and j.due is not None and j.due <= at]
     return sorted(found, key=lambda j: j.due or at)
+
+
+def status_of(job_id: str) -> str | None:
+    """The status of a job by its exact id, or None when no such job exists."""
+    for folder in (paths.done_dir(), paths.jobs_dir(), paths.claimed_dir()):
+        path = folder / f"{job_id}.yaml"
+        if path.exists():
+            return _read(path).status
+    return None
+
+
+def blockers(job: Job) -> list[str]:
+    """The jobs this one still waits for, each with its state. Empty when it is free to run."""
+    return deps.blockers(job.after, status_of) if job.after else []
+
+
+def stuck_by(job: Job) -> list[str]:
+    """The jobs this one waits for that were cancelled, expired or are missing."""
+    return deps.stuck(job.after, status_of) if job.after else []
+
+
+def stuck_jobs(here: str | Here | None = None) -> list[Job]:
+    """Waiting jobs whose upstream job will never finish, so the user has to decide."""
+    paths.ensure()
+    found = [j for j in _load_dir(paths.jobs_dir()) if stuck_by(j)]
+    if here is not None:
+        here = Here.of(here)
+        found = [j for j in found if here.has(j)]
+    return found
 
 
 def todos(here: str | Here | None = None, at: datetime | None = None) -> list[Job]:
@@ -347,6 +376,9 @@ def add(
     shared: bool = False,
     for_users: list[str] | None = None,
     owner_paths: list[str] | None = None,
+    auto: dict | None = None,
+    after: list[str] | None = None,
+    parent: str | None = None,
     base: datetime | None = None,
 ) -> Job:
     if kind not in KINDS:
@@ -368,8 +400,17 @@ def add(
             raise JcronError("a shared job needs an audience: users (their emails), paths (matched against CODEOWNERS), or both")
     elif for_users or owner_paths:
         raise JcronError("users and paths only apply to shared jobs")
+    if auto is not None:
+        _check_auto(kind, shared, auto)
+    if after and shared:
+        raise JcronError("a shared job cannot wait for other jobs")
+    after_ids = _resolve_after(after)
     job = Job(id=_new_id(title, shared_folder), kind=kind, title=title.strip(), created=base, folder=folder, branch=branch, notes=notes)
     job.repo = repo_of(folder) if folder and not global_todo else None
+    job.auto = auto
+    job.after = after_ids
+    if parent is not None:
+        job.parent, job.depth = _chain_position(parent)
     if shared:
         # Folder and repo are paths on this machine, so a job shared with other people does not record them.
         job.folder = None
@@ -387,6 +428,10 @@ def add(
         schedule.validate_cron(cron)
         job.repeat = cron
         job.due = at or schedule.next_cron(cron, base)
+    elif kind == "approval":
+        if not notes.strip():
+            raise JcronError("an approval needs notes: the question the person has to answer")
+        job.due = at or base
     elif kind == "todo":
         if at is not None:
             raise JcronError("a TODO has no due time; set when it expires instead (expires)")
@@ -408,6 +453,45 @@ def add(
     _write(job, (shared_folder or paths.jobs_dir()) / f"{job.id}.yaml")
     log("add", job, f"kind={kind} " + (f"expires={fmt(job.expires)}" if kind == "todo" else f"due={fmt(job.due)}"), at=base)
     return job
+
+
+def _resolve_after(ids: list[str] | None, job_id: str | None = None) -> list[str] | None:
+    """The full ids of the jobs to wait for. A job cannot wait for a shared or repeating job, or for itself through a loop."""
+    if not ids:
+        return None
+    resolved: list[str] = []
+    for given in ids:
+        upstream = find(given, include_done=True)
+        if is_shared(upstream):
+            raise JcronError(f"{upstream.id} is a shared job, so no job can wait for it")
+        if upstream.kind == "repeat":
+            raise JcronError(f"{upstream.id} repeats, so it is never done and no job can wait for it")
+        if upstream.id not in resolved:
+            resolved.append(upstream.id)
+    if job_id and deps.would_loop(job_id, resolved, lambda i: find(i, include_done=True).after or []):
+        raise JcronError("those dependencies would make a loop")
+    return resolved
+
+
+def _chain_position(parent_id: str) -> tuple[str, int]:
+    """The parent id and depth for a job created by a run, within the chain limits in the config."""
+    parent = find(parent_id, include_done=True)
+    settings = config.auto_settings(parent.auto)
+    children = sum(1 for folder in (paths.jobs_dir(), paths.claimed_dir(), paths.done_dir()) for j in _load_dir(folder) if j.parent == parent.id)
+    depth = deps.child_depth(parent.depth or 0, children, settings["max_chain_depth"], settings["max_new_jobs"])
+    return parent.id, depth
+
+
+def _check_auto(kind: str, shared: bool, auto: dict) -> None:
+    if kind == "approval":
+        raise JcronError("an approval waits for a person, so it cannot run automatically")
+    if shared:
+        raise JcronError("a shared job is never run automatically; the people it is for handle it")
+    if kind == "todo":
+        raise JcronError("a TODO is never due, so it cannot run automatically")
+    unknown = set(auto) - set(config.AUTO_JOB_KEYS)
+    if unknown:
+        raise JcronError(f"unknown auto settings: {', '.join(sorted(unknown))}")
 
 
 def _require_creator_in_audience(job: Job, checkout: Path) -> None:
@@ -457,10 +541,12 @@ def release(job_id: str, notes: str | None = None, at: datetime | None = None) -
     return job
 
 
-def done(job_id: str, notes: str | None = None, at: datetime | None = None) -> Job:
+def done(job_id: str, notes: str | None = None, at: datetime | None = None, output: str | None = None) -> Job:
     at = at or now()
     job = find(job_id)
     _append_note(job, "done", notes, at)
+    if output is not None:
+        job.output = output
     if job.kind == "repeat":
         # Finish the current occurrence, even when it is done early, then move to the one after.
         job.last_done = at
@@ -497,6 +583,22 @@ def check(job_id: str, met: bool, notes: str | None = None, at: datetime | None 
             _save(job)
         log("check", job, f"not-yet next={fmt(job.due)}", at=at)
     return job
+
+
+def _approval(job_id: str) -> Job:
+    job = find(job_id)
+    if job.kind != "approval":
+        raise JcronError(f"{job.id} is a {job.kind} job, not an approval")
+    return job
+
+
+def approve(job_id: str, notes: str | None = None, at: datetime | None = None) -> Job:
+    return done(_approval(job_id).id, notes, at)
+
+
+def reject(job_id: str, notes: str | None = None, at: datetime | None = None) -> Job:
+    """Cancels the approval. Jobs that wait for it stay blocked until the user decides what to do with them."""
+    return cancel(_approval(job_id).id, notes, at)
 
 
 def snooze(job_id: str, until: datetime, notes: str | None = None, at: datetime | None = None) -> Job:
@@ -539,6 +641,8 @@ def edit(
     expires: datetime | None = None,
     folder: str | None = None,
     branch: str | None = None,
+    auto: bool | None = None,
+    after: list[str] | None = None,
     when: datetime | None = None,
 ) -> Job:
     when = when or now()
@@ -588,6 +692,16 @@ def edit(
     if branch is not None:
         job.branch = branch or None
         changed.append("branch")
+    if after is not None:
+        if is_shared(job):
+            raise JcronError("a shared job cannot wait for other jobs")
+        job.after = _resolve_after(after, job.id)
+        changed.append("after")
+    if auto is not None:
+        if auto:
+            _check_auto(job.kind, is_shared(job), job.auto or {})
+        job.auto = (job.auto or {}) if auto else None
+        changed.append("auto")
     if not changed:
         raise JcronError("nothing to change")
     _save(job)
