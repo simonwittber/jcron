@@ -3,6 +3,11 @@
 All notable changes to jcron are listed here.
 Each release on GitHub also has notes generated from its commits.
 
+## 0.5.2 (2026-12-17)
+
+### Changed
+- The due-jobs report tells the model to mention each job once and not list it again later in the session.
+
 ## 0.5.1 (2026-12-08)
 
 ### Changed

@@ -65,7 +65,7 @@ def full(job: Job, at: datetime) -> str:
 def due_report(jobs: list[Job], at: datetime) -> str:
     if not jobs:
         return "No jobs need attention."
-    lines = [f"jcron: {len(jobs)} job(s) need attention. Tell the user what is due and ask before claiming any job."]
+    lines = [f"jcron: {len(jobs)} job(s) need attention. Tell the user what is due and ask before claiming any job. Mention each job once; do not list them again later in the session."]
     for job in jobs:
         lines.append(f"- {job.id} [{job.kind}] {job.title} ({place(job)}): {reason(job, at)}")
     return "\n".join(lines)
